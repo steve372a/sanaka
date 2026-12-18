@@ -172,11 +172,11 @@ export function MaterialSelect<T extends string>({
         className={open ? 'material-select__anchor material-select__anchor--open' : 'material-select__anchor'}
         type="button"
         aria-controls={open ? `${id}-listbox` : undefined}
-        aria-expanded={open}
+        aria-expanded={open && !closing}
         aria-haspopup="listbox"
         aria-label={label}
         aria-activedescendant={open ? `${id}-option-${activeIndex}` : undefined}
-        onClick={() => (open ? closeMenu() : openMenu())}
+        onClick={() => (open && !closing ? closeMenu() : openMenu())}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown') {
             event.preventDefault();

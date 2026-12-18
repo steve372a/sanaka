@@ -173,7 +173,12 @@ function makeBundledSearchRoots(options = {}) {
     roots.push(path.join(resourcesPath, 'qemu', 'bin'));
   }
 
-  for (const entry of makePlatformSearchRoots(options.platform || process.platform, options.env || process.env)) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  if ((platform === 'win32' || platform === 'darwin') && process.defaultApp && env.SANAKA_DEV_QEMU_BIN) {
+    roots.push(env.SANAKA_DEV_QEMU_BIN);
+  }
+  for (const entry of makePlatformSearchRoots(platform, env)) {
     if (typeof entry === 'string' && entry.trim()) {
       roots.push(entry);
     }
@@ -223,6 +228,25 @@ class QemuDetector {
     this.searchRoots = makeBundledSearchRoots(options);
   }
 
+  async detectVmvga(binaries) {
+    if (this.platform !== 'win32' || !binaries.x86_64.path) return;
+    const root = inferEffectiveRootFromBinary(binaries.x86_64.path);
+    const candidate = path.join(root, 'vmvga', 'qemu-system-x86_64.exe');
+    if (!(await isExecutable(candidate))) return;
+    try {
+      const { stdout, stderr } = await this.execFileImpl(candidate, ['-device', 'vmvga,help'], {
+        windowsHide: true, timeout: 5000
+      });
+      const help = `${stdout}\n${stderr}`;
+      if (!/\b3d=<bool>/.test(help) || !/\bvgpu=/.test(help) || !/\bvgamem_mb=/.test(help)) return;
+      binaries.vmvga = { name: 'vmvga', path: candidate, found: true, version: await readVersion(candidate, this.execFileImpl) };
+      const caps = await this.execFileImpl(candidate, ['-accel', 'help'], { windowsHide: true, timeout: 5000 });
+      binaries.vmvga.whpx = /^\s*whpx\s*$/mi.test(`${caps.stdout}\n${caps.stderr}`);
+    } catch {
+      // An incomplete optional renderer must not break other machines.
+    }
+  }
+
   async detect() {
     if (this.externalDir) return this.detectFromExternalDir();
     const binaries = {};
@@ -246,6 +270,7 @@ class QemuDetector {
       : null;
     const firstAvailableBinary = Object.values(binaries).find((entry) => entry.found && entry.path)?.path || null;
     const effectiveRoot = inferEffectiveRootFromBinary(firstAvailableBinary);
+    await this.detectVmvga(binaries);
     const source = bundledRoot && firstAvailableBinary
       && (path.resolve(firstAvailableBinary) === bundledRoot || path.resolve(firstAvailableBinary).startsWith(`${bundledRoot}${path.sep}`))
       ? 'bundled'
@@ -314,6 +339,7 @@ class QemuDetector {
       });
     }
 
+    await this.detectVmvga(binaries);
     return {
       checkedAt: new Date().toISOString(),
       platform: this.platform,

@@ -474,16 +474,12 @@ export function ExportMachineDialog({ open, onClose, machine }: ExportMachineDia
                     className="custom-checkbox__input"
                     checked={includeIso}
                     aria-disabled={webMode && isExternalWebResource(machine.mediaIso)}
-                    onClick={(event) => {
-                      if (webMode && isExternalWebResource(machine.mediaIso)) {
-                        event.preventDefault();
-                        showWebModificationNotice();
-                      }
-                    }}
                     onChange={(e) => {
-                      if (!webMode || !isExternalWebResource(machine.mediaIso)) {
-                        setIncludeIso(e.target.checked);
+                      if (webMode && isExternalWebResource(machine.mediaIso)) {
+                        showWebModificationNotice();
+                        return;
                       }
+                      setIncludeIso(e.target.checked);
                     }}
                   />
                   <span className="custom-checkbox__box">

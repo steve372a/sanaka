@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { defaultSettings } from '../domain/defaults';
+import { android, androidDefaults, native, notice, setDraftId } from '../android/platform';
 import {
   appSettingsSchema,
+  sakaMachineSchema,
   recentEntrySchema,
   type AppSettings,
   type DiskImageFormat,
@@ -21,6 +23,11 @@ import { parseSakaContent, sanitizeMachineName, serializeSakaMachine } from '../
 import { isWebMode } from '../lib/webMode';
 
 function normalizeSettingsForMainline(settings: AppSettings): AppSettings {
+  const catalog = [...settings.templateCatalog];
+  const win7 = defaultSettings.templateCatalog.find((entry) => entry.key === 'win7');
+  if (win7 && !catalog.some((entry) => entry.key === win7.key)) {
+    catalog.push({ ...win7, order: catalog.length });
+  }
   return {
     ...settings,
     webMode: {
@@ -31,7 +38,7 @@ function normalizeSettingsForMainline(settings: AppSettings): AppSettings {
       displayFrontend: 'sanaka',
       displayBackendHint: 'vnc'
     },
-    templateCatalog: settings.templateCatalog.map((entry) => ({
+    templateCatalog: catalog.map((entry) => ({
       ...entry,
       label: entry.key === 'win11' && entry.label === 'Windows 10/11' ? 'Windows 10' : entry.label,
       defaultFrontend: 'sanaka'
@@ -276,17 +283,17 @@ async function normalizeSavedControlledArgs(machine: SakaMachine) {
 
 async function readTemplateByKey(settings: AppSettings, templateKey: string) {
   const builtIn = builtInTemplates.find((template) => template.template.key === templateKey);
-  if (builtIn) return builtIn;
   const imported = settings.templateCatalog.find((entry) => entry.key === templateKey && entry.source === 'imported' && entry.path);
-  if (!imported?.path) return null;
+  if (!imported?.path) return builtIn ?? null;
   const opened = await window.electronAPI.files.readSaka(imported.path);
-  if (!opened) return null;
+  if (!opened) return builtIn ?? null;
   const parsed = parseSakaContent(opened.content);
   return parsed.kind === 'template' ? parsed : null;
 }
 
 async function sanitizeImportedTemplateDocument(template: SakaTemplate) {
   const nextTemplate: SakaTemplate = structuredClone(template);
+  if (android) nextTemplate.advanced.firmware = { code_path: '', vars_path: '' };
 
   const [isoExists, floppyExists] = await Promise.all([
     nextTemplate.media?.iso ? window.electronAPI.files.pathExists(nextTemplate.media.iso) : Promise.resolve(false),
@@ -316,6 +323,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [recents, setRecents] = useState<RecentEntry[]>([]);
   const [draft, setDraft] = useState<MachineDraft | null>(null);
+  useEffect(() => { if (android) setDraftId(draft?.machine.id || ''); }, [draft?.machine.id]);
   const [appMeta, setAppMeta] = useState<Awaited<ReturnType<typeof window.electronAPI.app.getMetadata>> | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [highlightedMachinePath, setHighlightedMachinePath] = useState<string | null>(null);
@@ -383,6 +391,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     const dispose = runtimeApi.onRuntimeEvent((event) => {
+      const bios = event.bios;
+      if (bios) setDraft(current => current && current.machine.id === event.machineId
+        ? { ...current, machine: { ...current.machine, system: { ...current.machine.system, ...bios } } }
+        : current);
       if (event.environment) {
         setRuntimeEnvironment(event.environment);
       }
@@ -542,6 +554,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     const template = await readTemplateByKey(settings, templateKey);
     const normalizedTemplate = template ? await sanitizeImportedTemplateDocument(template) : null;
     const machine = normalizedTemplate ? createMachineFromTemplateDocument(normalizedTemplate) : createMachineFromTemplate(templateKey);
+    if (android) androidDefaults(machine);
     const existingTitles = recents.map((r) => r.title);
     machine.title = getDefaultNewMachineTitle(existingTitles);
     setDraft({ machine, dirty: true });
@@ -560,6 +573,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       if (!template || !draft) return;
       const nextMachine = createMachineFromTemplateDocument(await sanitizeImportedTemplateDocument(template));
       nextMachine.id = draft.machine.id;
+      if (android) androidDefaults(nextMachine, draft.machine);
       nextMachine.title = draft.machine.title || nextMachine.title;
       nextMachine.description = draft.machine.description;
       nextMachine.author = draft.machine.author;
@@ -567,6 +581,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       nextMachine.created_at = draft.machine.created_at;
       nextMachine.updated_at = new Date().toISOString();
       nextMachine.meta = structuredClone(draft.machine.meta);
+      // Template defaults must not silently detach an installed system or its media.
+      const { disks, media, system } = draft.machine;
+      if (disks.length || media.iso || media.floppy) {
+        nextMachine.disks = structuredClone(disks);
+        nextMachine.media = structuredClone(media);
+        nextMachine.system.boot_order = system.boot_order;
+      }
       setDraft({ ...draft, machine: nextMachine, dirty: true });
       setActivity((current) => [
         makeActivity(
@@ -596,9 +617,23 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     async (mode: 'save' | 'saveAs' = 'save', overrideTitle?: string) => {
       if (!draft) return null;
       try {
-        const machineToSave = overrideTitle
+        let machineToSave = overrideTitle
           ? { ...draft.machine, title: overrideTitle }
           : draft.machine;
+        // Android owns a private directory per machine, even before the first save.
+        // Finish all image work before replacing a previously valid configuration.
+        if (android) {
+          if (!sakaMachineSchema.safeParse(machineToSave).success) throw new Error('请检查虚拟机配置、内存和 CPU 核心数');
+          if (mode === 'saveAs' && draft.filePath) {
+            const id = `machine-${crypto.randomUUID()}`;
+            const { disks, media, advanced } = machineToSave;
+            const refs = [...disks.filter(d => !d.pending_create).map(d => d.path), media.iso,
+              advanced.firmware?.code_path, advanced.firmware?.vars_path].filter(Boolean);
+            await native('clone', { id, source: machineToSave.id, refs: [...new Set(refs)] });
+            machineToSave = { ...machineToSave, id, network: {...machineToSave.network, vnc: undefined}, title: getUniqueMachineTitle(machineToSave.title, recents.map(r => r.title)) };
+          }
+          machineToSave = await materializeManagedDisks(machineToSave, `/machines/${machineToSave.id}`);
+        }
         const initialContent = serializeSakaMachine(machineToSave);
         const initialResult =
           mode === 'saveAs'
@@ -612,7 +647,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
                 });
         if (!initialResult?.path) return null;
 
-        const materializedMachine = await materializeManagedDisks(machineToSave, initialResult.path);
+        const materializedMachine = android ? machineToSave : await materializeManagedDisks(machineToSave, initialResult.path);
         const titleAfterSave = initialResult.machineName ?? materializedMachine.title;
         const updatedMachine = {
           ...materializedMachine,
@@ -645,6 +680,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         ]);
         return finalResult.path;
       } catch (error) {
+        if (android) notice(error);
         setActivity((current) => [
           makeActivity(
             settings.language === 'zh-CN' ? '保存失败' : 'Save Failed',
@@ -659,7 +695,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [draft, pushRecent, settings.language]
+    [draft, pushRecent, recents, settings.language]
   );
 
   const openSakaPayload = useCallback(

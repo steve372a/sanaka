@@ -145,6 +145,22 @@ export const builtInTemplates: SakaTemplate[] = [
   {
     format_version: 1,
     kind: 'template',
+    id: 'template-win7',
+    title: 'Windows 7 x64',
+    description: 'Windows 7 with optional VMware SVGA 3D for Aero.',
+    template: { key: 'win7', label: 'Windows 7' },
+    system: { arch: 'x86_64', machine_type: 'pc-q35-9.2', accelerator: 'mttcg', boot_order: 'cdrom', uefi: false, memory_mib: 2048, cpu_cores: 2, sound_card: 'intel-hda' },
+    media: { iso: '', floppy: '' },
+    network: { enabled: false, mode: 'user', card: 'e1000' },
+    sharing: { enabled: false, hostPath: '', mode: 'readwrite', shareName: 'qemu' },
+    integration: { clipboard: { enabled: false, mode: 'text', autoConnect: false } },
+    display: { frontend: 'sanaka', gpu: 'std', sanaka: { backend: 'vnc', scale_mode: 'fit', clipboard: false } },
+    peripherals: { usb_tablet: true },
+    advanced: { audio_backend: 'auto', qemu_args: '' }
+  },
+  {
+    format_version: 1,
+    kind: 'template',
     id: 'template-win11',
     title: 'Windows 10 Template',
     description: 'Compatibility-first modern Windows machine.',
@@ -220,7 +236,7 @@ export const defaultTemplateCatalog: TemplateCatalogEntry[] = builtInTemplates.m
 }));
 
 export function findBuiltInTemplate(key: string) {
-  return builtInTemplates.find((template) => template.template.key === key) ?? builtInTemplates[3];
+  return builtInTemplates.find((template) => template.template.key === key) ?? builtInTemplates.find((template) => template.template.key === 'linux')!;
 }
 
 export function createMachineFromTemplate(templateKey: string): SakaMachine {
@@ -236,7 +252,16 @@ export function createMachineFromTemplateDocument(template: SakaTemplate): SakaM
     ...makeBaseMachine(generateMachineId(), title),
     template: { ...normalizedTemplate },
     system: { ...template.system, uefi: template.system.uefi ?? false },
-    network: { ...template.network },
+    media: { iso: template.media?.iso || '', floppy: template.media?.floppy || '' },
+    advanced: {
+      audio_backend: template.advanced?.audio_backend ?? 'auto',
+      qemu_args: template.advanced?.qemu_args ?? '',
+      firmware: {
+        code_path: template.advanced?.firmware?.code_path || '',
+        vars_path: template.advanced?.firmware?.vars_path || ''
+      }
+    },
+    network: { enabled: template.network.enabled, mode: template.network.mode, card: template.network.card },
     sharing: template.sharing
       ? { ...template.sharing }
       : { enabled: false, hostPath: '', mode: 'readwrite', shareName: 'qemu' },

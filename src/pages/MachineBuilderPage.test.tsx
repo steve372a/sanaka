@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AppStoreProvider, useAppStore } from '../store/AppStore';
 import { defaultSettings } from '../domain/defaults';
 import { createMachineFromTemplate } from '../domain/templates';
@@ -178,6 +178,53 @@ function ExistingMachineEditor({ path }: { path: string }) {
 }
 
 describe('MachineBuilderPage', () => {
+  it.each([true, false])('offers Aero and respects renderer WHPX support (%s) on Windows 7', async (whpx) => {
+    expect(defaultDiskInterfaceForMachine(createMachineFromTemplate('win7'))).toBe('sata');
+    vi.mocked(window.electronAPI.runtime.getRuntimeEnvironment).mockResolvedValue({
+      ...runtimeEnvironment, platform: 'win32', arch: 'x64', accelerators: ['whpx', 'mttcg', 'tcg'],
+      binaries: { ...runtimeEnvironment.binaries, vmvga: { ...runtimeEnvironment.binaries.x86_64, name: 'vmvga', whpx } }
+    });
+    const user = userEvent.setup();
+    render(<AppStoreProvider><MemoryRouter initialEntries={['/machines/new?template=win7']}>
+      <MachineBuilderPage />
+    </MemoryRouter></AppStoreProvider>);
+    await user.click(await screen.findByLabelText('显卡'));
+    await user.click(await screen.findByRole('option', { name: /VMware SVGA 3D/ }));
+    expect(await screen.findByText(/setup\.exe.*Aero/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText('加速方式'));
+    expect(Boolean(screen.queryByRole('option', { name: /WHPX/ }))).toBe(whpx);
+  });
+
+  it('shows the illustrated guide only when clipboard sharing is enabled and keeps that choice', async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const original = { showModal: prototype.showModal, close: prototype.close };
+    Object.assign(prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true; },
+      close(this: HTMLDialogElement) { this.open = false; }
+    });
+    onTestFinished(() => { Object.assign(prototype, original); });
+    const user = userEvent.setup();
+    render(<AppStoreProvider><MemoryRouter initialEntries={['/machines/new?template=win7']}>
+      <MachineBuilderPage />
+    </MemoryRouter></AppStoreProvider>);
+    const clipboard = await screen.findByRole('checkbox', { name: '共享剪贴板' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    if ((clipboard as HTMLInputElement).checked) await user.click(clipboard);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(clipboard);
+    expect(screen.getByRole('dialog', { name: '安装 Sanaka 增强功能' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '更多' })).toBeInTheDocument();
+    const demo = screen.getByRole('img', { name: /点击控制台的「更多」/ });
+    expect(demo.tagName).toBe('svg');
+    await user.click(screen.getByRole('button', { name: '重播演示' }));
+    expect(screen.getByRole('img', { name: /点击控制台的「更多」/ })).not.toBe(demo);
+    expect(clipboard).toBeChecked();
+    await user.click(screen.getByRole('button', { name: '知道了' }));
+    expect(clipboard).toBeChecked();
+    await user.click(clipboard);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('uses IDE as the default disk interface for Windows 10', () => {
     expect(defaultDiskInterfaceForMachine(createMachineFromTemplate('win11'))).toBe('ide');
   });
@@ -308,6 +355,33 @@ describe('MachineBuilderPage', () => {
 
     expect(await screen.findByLabelText('内存')).toBeInTheDocument();
     expect(screen.getByLabelText('CPU 核心')).toBeInTheDocument();
+    const user = userEvent.setup();
+    const cores = screen.getByLabelText('CPU 核心');
+    await user.clear(cores);
+    expect(cores).toHaveValue(null);
+    await user.tab();
+    expect(cores).toHaveValue(null);
+    await user.type(cores,'12');
+    expect(cores).toHaveValue(12);
+    const ram = screen.getByLabelText('内存');
+    await user.clear(ram);
+    await user.type(ram,'2048');
+    expect(ram).toHaveValue(2048);
+    const model = screen.getByRole('button', { name: 'CPU 型号' });
+    await user.click(model);
+    await user.click(screen.getByRole('option', { name: 'core2duo' }));
+    expect(model).toHaveTextContent('core2duo');
+    await user.click(model);
+    await user.click(screen.getByRole('option', { name: '自定义' }));
+    const custom = screen.getByLabelText('自定义 CPU 型号和特性');
+    fireEvent.change(custom, { target: { value: '-cpu Haswell' } });
+    expect(custom).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '创建虚拟机' })).toBeDisabled();
+    fireEvent.change(custom, { target: { value: 'Haswell,-avx' } });
+    expect(custom).toHaveValue('Haswell,-avx');
+    await user.click(model);
+    await user.click(screen.getByRole('option', { name: '自动' }));
+    expect(screen.queryByLabelText('自定义 CPU 型号和特性')).toBeNull();
     expect(screen.getByRole('button', { name: '机器类型' })).toBeInTheDocument();
   });
 

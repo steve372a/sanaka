@@ -13,6 +13,7 @@ import { machineRoute } from './lib/routes';
 import { HomePage } from './pages/HomePage';
 import { MachineBuilderPage } from './pages/MachineBuilderPage';
 import { MachineConsolePage } from './pages/MachineConsolePage';
+import { AndroidConsole, AndroidProgress } from './android/Controls';
 import { MachineDetailsPage } from './pages/MachineDetailsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VncViewerPage } from './pages/VncViewerPage';
@@ -21,8 +22,7 @@ import { useAppStore } from './store/AppStore';
 import { useT } from './hooks/useT';
 import { useAccentColor } from './hooks/useAccentColor';
 import { WEB_RESTRICTION_EVENT } from './lib/webMode';
-import { WelcomeDialog } from './components/WelcomeDialog';
-import { claimWelcomeForSession, shouldShowWelcomeForVersion } from './lib/welcomeSession';
+import { StartupWelcome } from './components/StartupWelcome';
 
 const TrashIcon = ({ style }: { style?: React.CSSProperties }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
@@ -47,7 +47,7 @@ function ConsoleLayout() {
       <div className="app-shell__window">
         <div className="app-dragbar app-dragbar--full" aria-hidden="true" />
         <main className="app-shell__content app-shell__content--console">
-          <MachineConsolePage />
+          {window.SanakaNative ? <AndroidConsole /> : <MachineConsolePage />}
         </main>
       </div>
     </div>
@@ -72,11 +72,12 @@ function VncViewerLayout() {
 
 function MainLayout() {
   const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    if (window.SanakaNative) document.querySelector('.app-shell__content')?.scrollTo(0, 0);
+  }, [location.pathname, location.search]);
   const {
     ready,
-    appMeta,
-    settings,
-    persistSettings,
     aboutOpen,
     setAboutOpen,
     deleteTarget,
@@ -98,22 +99,6 @@ function MainLayout() {
   const [aboutPageOpen, setAboutPageOpen] = useState(false);
   const [logoClickPosition, setLogoClickPosition] = useState({ x: 0, y: 0 });
   const [restrictionMessage, setRestrictionMessage] = useState('');
-  const [welcomeOpen, setWelcomeOpen] = useState(false);
-
-  useEffect(() => {
-    if (!ready || !appMeta?.version || !claimWelcomeForSession()) return;
-    if (shouldShowWelcomeForVersion(settings.welcomeDismissedVersion, appMeta.version)) setWelcomeOpen(true);
-  }, [appMeta?.version, ready, settings.welcomeDismissedVersion]);
-
-  const handleDismissUntilNextVersion = async () => {
-    setWelcomeOpen(false);
-    if (!appMeta?.version) return;
-    await persistSettings({
-      ...settings,
-      showWelcomeOnStartup: true,
-      welcomeDismissedVersion: appMeta.version
-    });
-  };
 
   useEffect(() => {
     const handleRestriction = (event: Event) => {
@@ -166,9 +151,10 @@ function MainLayout() {
       </div>
       {/* 移动端底部导航栏 */}
       <MobileBottomNav />
+      {window.SanakaNative && <AndroidProgress />}
       <AboutPage isOpen={aboutPageOpen} onClose={() => setAboutPageOpen(false)} clickPosition={logoClickPosition} />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
-      <WelcomeDialog open={welcomeOpen} onClose={() => setWelcomeOpen(false)} onDismissUntilNextVersion={() => void handleDismissUntilNextVersion()} />
+      <StartupWelcome />
       <Toast
         message={restrictionMessage}
         visible={Boolean(restrictionMessage)}
@@ -188,7 +174,7 @@ function MainLayout() {
               {t('details.deleteTitle')}
             </h2>
             <p className="muted" style={{ margin: '0 0 24px 0', fontSize: '0.88rem', lineHeight: '1.5' }}>
-              {t('details.deleteConfirm')}
+              {window.SanakaNative ? '将虚拟机移到应用内回收站？磁盘和光盘会保留在手机上。' : t('details.deleteConfirm')}
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button className="button button--secondary" type="button" onClick={() => setDeleteTarget(null)}>

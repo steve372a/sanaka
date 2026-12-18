@@ -1,0 +1,55 @@
+.vnc-access {
+  margin-bottom: 20px;
+  padding: 16px;
+  color: var(--text);
+  background: var(--surface-container-low);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  font-size: .9rem;
+  container-type: inline-size;
+}
+.vnc-access__row { display: flex; align-items: center; gap: 12px; }
+.vnc-access svg { flex-shrink: 0; }
+.vnc-access__mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  border-radius: 12px;
+}
+.vnc-access__mark svg { width: 24px; height: 24px; }
+.vnc-access__title { flex: 1; line-height: 1.45; }
+.vnc-access__title strong { font-weight: 600; }
+.vnc-access__title small { display: block; margin-top: 2px; color: var(--muted); font-size: .78rem; }
+.vnc-access .ios-toggle input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 3px; }
+.vnc-access__body { display: grid; gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.vnc-access__fields { display: grid; grid-template-columns: minmax(210px, 2fr) minmax(96px, 1fr); gap: 14px; }
+.vnc-access .field { min-width: 0; display: grid; gap: 6px; }
+.vnc-access .field input { width: 100%; min-width: 0; height: 40px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.vnc-access__scope { display: flex; padding: 3px; border-radius: 12px; background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.vnc-access__scope button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: .82rem;
+  cursor: pointer;
+}
+.vnc-access__scope button[aria-pressed=true] { color: var(--primary); background: var(--surface-container-lowest); box-shadow: 0 1px 4px #0001; }
+.vnc-access__notice { display: flex; align-items: flex-start; gap: 8px; font-size: .78rem; line-height: 1.55; background: #e6971317; border-radius: 10px; padding: 10px 12px; }
+.vnc-access__notice svg { color: #bf7914; }
+.vnc-access [role=alert] { color: var(--danger); font-size: .8rem; }
+@container (max-width: 350px) {
+  .vnc-access__fields { grid-template-columns: minmax(0,1fr); }
+  .vnc-access__row { gap: 9px; }
+}

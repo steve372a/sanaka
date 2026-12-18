@@ -1,0 +1,47 @@
+.disk-image-manager.partition-mode{width:min(1040px,96vw);max-width:1040px;position:relative}
+.disk-image-manager__tabs{flex-wrap:wrap}
+.partitions fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:12px;color:var(--text)}
+.partitions button,.partitions select,.partitions input{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:10px;min-height:34px;background:var(--panel-soft);padding:6px 10px;color:var(--text);min-width:0;max-width:100%}
+.partitions button{cursor:pointer;overflow-wrap:anywhere}
+.partitions button:hover,.partitions button[aria-pressed=true]{background:color-mix(in srgb,var(--primary) 20%,var(--panel));color:var(--text);border-color:var(--primary)}
+.partitions button[aria-pressed=true] small{color:inherit}
+.partitions p{margin:0;font-size:13px}
+.partitions button:disabled{opacity:.5;cursor:default}
+.partitions small{font-size:12px;color:var(--muted)}
+.partitions .danger{color:var(--danger)}
+.disk-activity{padding:13px 16px;border:1px solid var(--line);border-radius:18px;background:var(--panel-soft);font-size:13px;font-variant-numeric:tabular-nums}
+.disk-activity__head,.disk-log>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.disk-activity__head strong,.disk-log span{flex:1;overflow-wrap:anywhere}
+.disk-activity__head b,.disk-activity summary{color:var(--primary-strong)}
+.disk-activity[data-failed=true] strong{color:var(--danger)}
+.disk-track{background:color-mix(in srgb,var(--primary) 17%,var(--panel));border-radius:8px;overflow:hidden;height:8px;margin:12px 0 4px}
+.disk-track>div{background:var(--primary);height:100%;border-radius:8px;transition:width .28s ease-out}
+.disk-track:not([aria-valuenow])>div{animation:disk-wait 1.15s ease-in-out infinite alternate}
+@keyframes disk-wait{to{transform:translateX(355%)}}
+@media(prefers-reduced-motion:reduce){.disk-track>div{transition:none;animation:none!important}}
+.disk-activity summary{padding:9px 0 2px;cursor:pointer;width:fit-content;font-size:12px}
+.disk-log{max-height:158px;overflow:auto;overscroll-behavior:contain;font-size:12px;margin-top:7px}
+.disk-log>div{padding:6px 0;border-top:1px solid var(--line)}
+.disk-log time{color:var(--muted)}
+.partition-tools,.partition-caption{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.partition-caption{justify-content:space-between;overflow-wrap:anywhere}
+.partition-map{display:flex;border-radius:14px;overflow:hidden;height:76px;background:var(--panel-soft)}
+.partition-map button{overflow:hidden;flex:none;padding:0;border:none;border-radius:0;box-shadow:inset -2px 0 var(--panel);background:color-mix(in srgb,var(--primary) 25%,var(--panel));display:grid;align-content:center;gap:4px}
+.partition-map button:nth-child(2n){background:color-mix(in srgb,var(--success) 15%,var(--panel))}
+.partition-map button[data-free=true]{background:repeating-linear-gradient(-45deg,var(--panel-soft) 0 6px,var(--panel-muted) 6px 10px)}
+.partition-map button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--primary-strong)}
+.partition-map span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.partition-map button{grid-template-columns:minmax(0,1fr)}
+.partition-body{display:grid;grid-template-columns:minmax(155px,23%) minmax(0,1fr);gap:16px;min-height:220px}
+.partition-body nav,.partition-files,.partition-confirm{display:flex;flex-direction:column;gap:8px;min-width:0}
+.partition-body nav button{display:grid;gap:3px;text-align:left}
+.partition-path{font-size:13px;overflow-wrap:anywhere}
+.partition-list{overflow:auto;max-height:34vh;font-size:12px}
+.partition-list>div{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line)}
+.partition-list>div>:first-child{flex:1;overflow-wrap:anywhere;text-align:left}
+.partition-list button{min-height:29px;padding:3px 6px;background:transparent;border:0;font-size:12px}
+.partition-confirm{position:fixed;inset:0;margin:auto;width:min(390px,95%);height:fit-content;max-height:95%;overflow:auto;padding:22px;border-radius:20px;background:var(--surface-container-high);color:var(--text);border:1px solid var(--line);overflow-wrap:anywhere;box-sizing:border-box}
+.partition-confirm::backdrop{background:#0007}
+.partition-confirm .partition-tools{justify-content:flex-end}
+.partition-confirm input{accent-color:var(--primary-strong)}
+@media(max-width:700px){.partition-body{grid-template-columns:minmax(0,1fr)}.partition-body nav{flex-direction:row;overflow:auto}.partition-body nav button{flex:none;max-width:165px}.partition-list button{min-height:40px}.platform-android .disk-image-manager__tab:last-child:nth-child(odd){grid-column:1/-1}.partition-list{max-height:none}.partition-confirm{position:fixed}}

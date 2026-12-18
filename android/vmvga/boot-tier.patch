@@ -1,0 +1,153 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -366,6 +366,35 @@
+         check_for_breakpoints_slow(cpu, pc, cflags);
+ }
+ 
++/* Dispatch frequency is a hint only. Never cache a TB pointer here. The
++ * existing QHT, jump cache, invalidation and page locks cover both variants.
++ * A collision can only delay promotion. Direct chains bypass this counter. */
++static inline void sanaka_select_tier(TCGTBCPUState *s)
++{
++    typedef struct {
++        uint64_t pc;
++        uint32_t flags;
++        uint8_t visits;
++    } Heat;
++    static __thread Heat heat[16384];
++    uint64_t pc = s->pc;
++    Heat *h;
++
++    if (unlikely(s->cflags & ~(CF_PCREL | CF_PARALLEL | CF_CLUSTER_MASK))) {
++        return;
++    }
++    h = &heat[(pc ^ (pc >> 14) ^ (pc >> 28)) & 16383];
++    if (unlikely(h->pc != pc || h->flags != s->flags)) {
++        h->pc = pc;
++        h->flags = s->flags;
++        h->visits = 1;
++    } else if (h->visits < 16) {
++        h->visits++;
++    } else {
++        s->cflags |= CF_SANAKA_HOT;
++    }
++}
++
+ /**
+  * helper_lookup_tb_ptr: quick check for next tb
+  * @env: current cpu state
+@@ -395,6 +424,7 @@
+         cpu_loop_exit(cpu);
+     }
+ 
++    sanaka_select_tier(&s);
+     tb = tb_lookup(cpu, s);
+     if (tb == NULL) {
+         return tcg_code_gen_epilogue;
+@@ -964,6 +994,7 @@
+                 break;
+             }
+ 
++            sanaka_select_tier(&s);
+             tb = tb_lookup(cpu, s);
+             if (tb == NULL) {
+                 CPUJumpCache *jc;
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -98,6 +98,8 @@
+ }
+ 
+ struct tb_tree_stats {
++    size_t hot;
++    size_t cold;
+     size_t nb_tbs;
+     size_t host_size;
+     size_t target_size;
+@@ -113,6 +115,12 @@
+     struct tb_tree_stats *tst = data;
+ 
+     tst->nb_tbs++;
++    uint32_t flags = tb_cflags(tb);
++    if (flags & CF_SANAKA_HOT) {
++        tst->hot++;
++    } else if (!(flags & ~(CF_PCREL | CF_PARALLEL | CF_CLUSTER_MASK | CF_INVALID))) {
++        tst->cold++;
++    }
+     tst->host_size += tb->tc.size;
+     tst->target_size += tb->size;
+     if (tb->size > tst->max_target_size) {
+@@ -170,6 +178,7 @@
+ 
+     tcg_tb_foreach(tb_tree_stats_iter, &tst);
+     nb_tbs = tst.nb_tbs;
++    g_string_append_printf(buf, "Sanaka fast %zu hot %zu\n", tst.cold, tst.hot);
+     /* XXX: avoid using doubles ? */
+     g_string_append_printf(buf, "Translation buffer state:\n");
+     /*
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -3886,7 +3886,7 @@
+    given input arguments is dead. Instructions updating dead
+    temporaries are removed. */
+ static void __attribute__((noinline))
+-liveness_pass_1(TCGContext *s)
++liveness_pass_1(TCGContext *s, bool fast)
+ {
+     int nb_globals = s->nb_globals;
+     int nb_temps = s->nb_temps;
+@@ -3965,7 +3965,9 @@
+                 }
+ 
+                 /* For all live registers, remove call-clobbered prefs.  */
+-                la_cross_call(s, nb_temps);
++                if (!fast) {
++                    la_cross_call(s, nb_temps);
++                }
+ 
+                 /*
+                  * Input arguments are live for preceding opcodes.
+@@ -4200,7 +4202,7 @@
+             } else if (def->flags & TCG_OPF_SIDE_EFFECTS) {
+                 assert_carry_dead(s);
+                 la_global_sync(s, nb_globals);
+-                if (def->flags & TCG_OPF_CALL_CLOBBER) {
++                if (!fast && (def->flags & TCG_OPF_CALL_CLOBBER)) {
+                     la_cross_call(s, nb_temps);
+                 }
+             }
+@@ -4231,6 +4233,11 @@
+             }
+ 
+             /* Incorporate constraints for this operand.  */
++            if (fast) {
++                /* Only preference propagation is optional. Register allocation
++                 * still applies the backend's mandatory operand constraints. */
++                break;
++            }
+             switch (opc) {
+             case INDEX_op_mov:
+                 /* Note that these are TCG_OPF_NOT_PRESENT and do not
+@@ -6597,9 +6604,12 @@
+ 
+     tcg_optimize(s);
+ 
++    bool fast = !(tb_cflags(tb) & ~(CF_PCREL | CF_PARALLEL | CF_CLUSTER_MASK));
+     reachable_code_pass(s);
+-    liveness_pass_0(s);
+-    liveness_pass_1(s);
++    if (!fast) {
++        liveness_pass_0(s);
++    }
++    liveness_pass_1(s, fast);
+ 
+     if (s->nb_indirects > 0) {
+         if (unlikely(qemu_loglevel_mask(CPU_LOG_TB_OP_IND)
+@@ -6616,7 +6626,7 @@
+         /* Replace indirect temps with direct temps.  */
+         if (liveness_pass_2(s)) {
+             /* If changes were made, re-run liveness.  */
+-            liveness_pass_1(s);
++            liveness_pass_1(s, fast);
+         }
+     }
+ 

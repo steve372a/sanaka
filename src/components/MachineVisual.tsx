@@ -21,7 +21,7 @@ function normalizeCandidate(path?: string) {
 }
 
 function buildPreviewCandidates(entry: Pick<RecentEntry, 'path' | 'previewImageUrl'> | Pick<WorkspaceMachineItem, 'path' | 'previewImageUrl'>) {
-  if (!entry.path) {
+  if (window.SanakaNative || !entry.path) {
     return entry.previewImageUrl ? [normalizeCandidate(entry.previewImageUrl)].filter((candidate): candidate is string => Boolean(candidate)) : [];
   }
 

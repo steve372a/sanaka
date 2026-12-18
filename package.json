@@ -1,7 +1,7 @@
 {
   "name": "sanaka",
   "productName": "Sanaka",
-  "version": "0.0.4-beta",
+  "version": "0.9.0-beta",
   "description": "Sanaka desktop frontend",
   "main": "main.js",
   "scripts": {
@@ -32,7 +32,10 @@
     "electronDist": "node_modules/electron/dist",
     "extraResources": [
       "iso/**/*",
-      "video/**/*"
+      "firmware/bios-sanaka-*.bin",
+      "firmware/sanaka-*.efi",
+      "firmware/disk/*",
+      "firmware/COPYING*"
     ],
     "directories": {
       "output": "release"
@@ -107,6 +110,7 @@
       "artifactName": "sanaka-${version}-win-${arch}.${ext}"
     },
     "linux": {
+      "extraResources": ["firmware/edk2/*"],
       "icon": "assets/icons/sanakafish.png",
       "target": [
         "deb"
@@ -144,9 +148,11 @@
   "dependencies": {
     "@novnc/novnc": "^1.7.0",
     "@types/sortablejs": "^1.15.9",
+    "bonjour-service": "^1.4.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.30.1",
+    "selfsigned": "^5.5.0",
     "smol-toml": "^1.6.1",
     "sortablejs": "^1.15.7",
     "ws": "^8.21.0",

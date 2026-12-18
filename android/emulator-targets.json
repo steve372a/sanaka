@@ -1,0 +1,26 @@
+{
+  "qemu-system-aarch64-headless": [
+    "pool/main/q/qemu-system-aarch64-headless/qemu-system-aarch64-headless_1:11.1.4_x86_64.deb",
+    "4319f9858a692854ad2ab36501d5f96097b30ea0e5b08c885a3652554f7d9064"
+  ],
+  "qemu-system-arm-headless": [
+    "pool/main/q/qemu-system-arm-headless/qemu-system-arm-headless_1:11.1.4_x86_64.deb",
+    "ce4f6f605ea375d6c12289752eab354e975562396e1a0978058f05a515b381c2"
+  ],
+  "qemu-system-i386-headless": [
+    "pool/main/q/qemu-system-i386-headless/qemu-system-i386-headless_1:11.1.4_x86_64.deb",
+    "45c9bc7476a0929eff1beaab040611876a4c082c67cf4fe10b31f17ff3c444a4"
+  ],
+  "qemu-system-ppc-headless": [
+    "pool/main/q/qemu-system-ppc-headless/qemu-system-ppc-headless_1:11.1.4_x86_64.deb",
+    "f15ee6dc97231c4a280c4ff2585ed0da6bcf42ef3caf52cfff736c122404538c"
+  ],
+  "qemu-system-ppc64-headless": [
+    "pool/main/q/qemu-system-ppc64-headless/qemu-system-ppc64-headless_1:11.1.4_x86_64.deb",
+    "8b182d1ff016cc03f8a2120078976daffb6a12fea7884590746415344f38a6fe"
+  ],
+  "qemu-system-riscv64-headless": [
+    "pool/main/q/qemu-system-riscv64-headless/qemu-system-riscv64-headless_1:11.1.4_x86_64.deb",
+    "a19b71be1427d1ba27d9251242d21e323de2162852708d2dbf5ceb58856f931b"
+  ]
+}

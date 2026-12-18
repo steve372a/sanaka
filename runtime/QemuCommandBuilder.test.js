@@ -26,9 +26,13 @@ describe('chooseAccelerator', () => {
 });
 
 describe('QemuCommandBuilder machine types', () => {
+  const qemuTool = name => process.platform === 'win32'
+    ? path.join(process.env.SANAKA_QEMU_WIN_DIR || path.resolve('qemu/win'), `${name}.exe`)
+    : fs.existsSync(`/opt/homebrew/bin/${name}`) ? `/opt/homebrew/bin/${name}` : name;
+
   function makeTempQcow2(tempRoot, name) {
     const diskPath = path.join(tempRoot, name);
-    const result = spawnSync('/opt/homebrew/bin/qemu-img', ['create', '-f', 'qcow2', diskPath, '8M'], { encoding: 'utf8' });
+    const result = spawnSync(qemuTool('qemu-img'), ['create', '-f', 'qcow2', diskPath, '8M'], { encoding: 'utf8' });
     if (result.status !== 0) {
       throw new Error(result.stderr || result.stdout || 'qemu-img create failed');
     }
@@ -37,6 +41,7 @@ describe('QemuCommandBuilder machine types', () => {
 
   function expectQemuAcceptsTopology(binaryPath, args) {
     const probe = spawnSync(binaryPath, [...args, '-nodefaults', '-nographic', '-no-reboot'], { encoding: 'utf8', timeout: 1500 });
+    if (probe.error && probe.error.code !== 'ETIMEDOUT') throw probe.error;
     const stderr = `${probe.stderr || ''}${probe.stdout || ''}`;
     expect(stderr).not.toMatch(/IDE unit .* is in use|supports only 1 units|Bus '.*' not found|can't attach|Could not open/);
   }
@@ -84,10 +89,12 @@ describe('QemuCommandBuilder machine types', () => {
       },
       host: {
         platform: 'win32',
-        arch: 'x64'
+        arch: 'x64',
+        biosDir: 'C:\\Sanaka App\\firmware', language: 'zh-CN'
       }
     });
 
+    expect(result.args[result.args.indexOf('-bios') + 1]).toBe('C:/Sanaka App/firmware/bios-sanaka-chn.bin');
     expect(result.args).toContain('-global');
     expect(result.args).toContain('apic.vapic=off');
   });
@@ -641,7 +648,7 @@ describe('QemuCommandBuilder machine types', () => {
       },
       environment: {
         binaries: {
-          x86_64: { found: true, path: '/opt/homebrew/bin/qemu-system-x86_64' }
+          x86_64: { found: true, path: qemuTool('qemu-system-x86_64') }
         },
         accelerators: ['tcg']
       },
@@ -696,7 +703,7 @@ describe('QemuCommandBuilder machine types', () => {
       },
       environment: {
         binaries: {
-          x86_64: { found: true, path: '/opt/homebrew/bin/qemu-system-x86_64' }
+          x86_64: { found: true, path: qemuTool('qemu-system-x86_64') }
         },
         accelerators: ['tcg']
       },
@@ -877,6 +884,33 @@ describe('QemuCommandBuilder machine types', () => {
     expect(result.args).not.toContain('virtio-gpu-pci');
   });
 
+  it.each(['i386', 'x86_64'])('boots Linux system QEMU with Sanaka firmware for %s', arch => {
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-linux-'));
+    const biosDir = path.resolve('firmware');
+    try {
+      for (const uefi of [false, true]) {
+        const {args} = new QemuCommandBuilder().build({
+          machine: {
+            id: 'linux', title: 'Linux',
+            system: {arch, machine_type: 'pc', accelerator: 'tcg', boot_order: 'disk', memory_mib: 512, cpu_cores: 1, sound_card: 'none', uefi},
+            disks: [], media: {}, network: {enabled: true, card:'rtl8139', mode:'user'}, peripherals: {},
+            display: {frontend: 'sanaka', gpu: 'cirrus-vga', sanaka: {backend: 'vnc'}}, advanced: {qemu_args: ''}
+          },
+          environment: {binaries: {[arch]: {found:true,path:`/usr/bin/qemu-system-${arch}`}}, accelerators:['tcg']},
+          runtimePaths: {runtimeDir, qmp:{transport:'tcp',host:'127.0.0.1',port:47001}},
+          displayConfig: {port:5901,websocketPort:5701,displayNumber:1},
+          host: {platform:'linux',arch:'x64',biosDir,language:'zh-CN'}
+        });
+        expect(args[args.indexOf(uefi ? '-kernel' : '-bios')+1]).toBe(`${biosDir}/`+(uefi?`sanaka-${arch}-chn.efi`:'bios-sanaka-chn.bin'));
+        expect(args).toContain(`rtl8139,netdev=net0,mac=${deriveStableMacAddress('linux')},romfile=`);
+        if (uefi) {
+          expect(args.some(arg => arg.endsWith(`edk2-${arch}-code.fd`))).toBe(true);
+          expect(fs.statSync(path.join(runtimeDir,`uefi-${arch}-vars.fd`)).size).toBe(540672);
+        }
+      }
+    } finally { fs.rmSync(runtimeDir,{recursive:true,force:true}); }
+  });
+
   it('adds pflash firmware drives when UEFI is enabled', () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-qemu-'));
     const fakeBinaryPath = path.join(tempRoot, 'bin', 'qemu-system-x86_64');
@@ -928,10 +962,12 @@ describe('QemuCommandBuilder machine types', () => {
       },
       host: {
         platform: 'darwin',
-        arch: 'arm64'
+        arch: 'arm64',
+        biosDir: shareDir, language: 'en-US'
       }
     });
 
+    expect(result.args).not.toContain('-bios');
     expect(result.args).toContain(`if=pflash,format=raw,readonly=on,file=${path.join(shareDir, 'edk2-x86_64-code.fd')}`);
     expect(result.args.some((value) => String(value).includes('uefi-x86_64-vars.fd'))).toBe(true);
   });
@@ -987,14 +1023,19 @@ describe('QemuCommandBuilder machine types', () => {
       },
       host: {
         platform: 'win32',
+        biosDir: 'C:/Sanaka/firmware',
+        language: 'fr-FR',
         arch: 'x64'
       }
     });
 
-    expect(result.args).toContain(`if=pflash,format=raw,readonly=on,file=${path.join(shareDir, 'edk2-x86_64-code.fd')}`);
+    expect(result.args).toContain('C:/Sanaka/firmware/sanaka-x86_64-eng.efi');
+    expect(result.args).toContain('-nic');
+    expect(result.args[result.args.indexOf('-nic')+1]).toBe('none');
+    expect(result.args).toContain(`if=pflash,format=raw,readonly=on,file=${path.join(shareDir, 'edk2-x86_64-code.fd').replaceAll('\\', '/')}`);
     const dataDirIndex = result.args.indexOf('-L');
     expect(dataDirIndex).toBeGreaterThanOrEqual(0);
-    expect(result.args[dataDirIndex + 1]).toBe(shareDir);
+    expect(result.args[dataDirIndex + 1]).toBe(shareDir.replaceAll('\\', '/'));
   });
 
   it('normalizes Windows file paths before embedding them into -drive suboptions', () => {

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '../hooks/useT';
+import { WelcomeTour } from './WelcomeTour';
 
 interface WelcomeDialogProps {
   open: boolean;
   onClose: () => void;
-  onDismissUntilNextVersion: () => void;
+  onDismissUntilNextVersion?: () => void;
 }
 
 function CloseIcon() {
@@ -17,7 +19,6 @@ function CloseIcon() {
 
 export function WelcomeDialog({ open, onClose, onDismissUntilNextVersion }: WelcomeDialogProps) {
   const t = useT();
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -28,23 +29,26 @@ export function WelcomeDialog({ open, onClose, onDismissUntilNextVersion }: Welc
     restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
 
-    let cancelled = false;
-    setVideoUrl(null);
-    const getVideo = window.electronAPI.app.getWelcomeVideo;
-    if (typeof getVideo === 'function') {
-      void getVideo().then((result) => {
-        if (!cancelled && result.available && result.url) setVideoUrl(result.url);
-      }).catch(() => {
-        if (!cancelled) setVideoUrl(null);
-      });
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current();
+    const back = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onCloseRef.current();
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') back(event);
+      if (event.key !== 'Tab') return;
+      const buttons = closeRef.current?.closest('section')?.querySelectorAll('button');
+      if (!buttons?.length) return;
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener('android:back', back, true);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      cancelled = true;
+      window.removeEventListener('android:back', back, true);
       document.removeEventListener('keydown', onKeyDown);
       restoreFocusRef.current?.focus();
     };
@@ -52,7 +56,7 @@ export function WelcomeDialog({ open, onClose, onDismissUntilNextVersion }: Welc
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div className="welcome-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
@@ -64,29 +68,12 @@ export function WelcomeDialog({ open, onClose, onDismissUntilNextVersion }: Welc
             <CloseIcon />
           </button>
         </header>
-        <div className="welcome-dialog__video-shell">
-          {videoUrl ? (
-            <video
-              className="welcome-dialog__video"
-              src={videoUrl}
-              autoPlay
-              muted
-              playsInline
-              controls={false}
-              onEnded={(event) => {
-                const video = event.currentTarget;
-                video.currentTime = 0;
-                void video.play().catch(() => null);
-              }}
-              onError={() => setVideoUrl(null)}
-            />
-          ) : <div className="welcome-dialog__video-fallback" aria-hidden="true" />}
-        </div>
+        <WelcomeTour />
         <footer className="welcome-dialog__actions">
-          <button className="button button--secondary" type="button" onClick={onDismissUntilNextVersion}>{t('app.welcome.dismissUntilNextVersion')}</button>
+          {onDismissUntilNextVersion && <button className="button button--secondary" type="button" onClick={onDismissUntilNextVersion}>{t('app.welcome.dismissUntilNextVersion')}</button>}
           <button className="button button--primary" type="button" aria-label={`${t('app.welcome.close')} ${t('app.welcome.title')}`} onClick={onClose}>{t('app.welcome.close')}</button>
         </footer>
       </section>
-    </div>
+    </div>, document.body
   );
 }

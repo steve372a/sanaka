@@ -1,6 +1,5 @@
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const { isX86MachineType, deriveStableMacAddress, resolveQemuShareDir, resolveUefiFirmware } = require('./QemuHost');
+const VMVGA_DEVICE = 'vmvga,3d=on,vgpu=9,vgamem_mb=128';
 
 function tokenizeUserArgs(input) {
   const tokens = [];
@@ -52,18 +51,29 @@ function tokenizeUserArgs(input) {
 
 function splitAdvancedUserArgs(tokens) {
   const passthroughArgs = [];
+  const passthroughIndexes = [];
   const userNetdevExtras = [];
+  let cpuModel;
 
-  for (const token of tokens) {
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === '-cpu' || token === '--cpu') {
+      cpuModel = tokens[++index];
+      if (!cpuModel || cpuModel.startsWith('-')) throw new Error('Missing CPU model after -cpu.');
+      continue;
+    }
     if (typeof token === 'string' && (token.startsWith('hostfwd=') || token.startsWith('guestfwd='))) {
       userNetdevExtras.push(token);
       continue;
     }
     passthroughArgs.push(token);
+    passthroughIndexes.push(index);
   }
 
   return {
     passthroughArgs,
+    passthroughIndexes,
+    cpuModel,
     userNetdevExtras
   };
 }
@@ -186,7 +196,10 @@ function mapAudioDevice(machine, audioBackend, hostPlatform) {
   }
 
   if (soundCard === 'intel-hda') {
-    return ['-audiodev', `${audiodevType},id=audio0`, '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=audio0'];
+    const options = audiodevType === 'dsound' && machine.template?.key === 'win7'
+      ? 'dsound,id=audio0,out.frequency=48000,timer-period=5000,out.buffer-length=80000'
+      : `${audiodevType},id=audio0`;
+    return ['-audiodev', options, '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=audio0'];
   }
 
   if (soundCard === 'ac97') {
@@ -214,6 +227,7 @@ function buildDisplayArgs(machineArch, gpu) {
   if (gpu === 'virtio-gpu-pci') return ['-device', 'virtio-gpu-pci'];
   if (gpu === 'cirrus-vga') return ['-vga', 'cirrus'];
   if (gpu === 'vmware-svga') return ['-vga', 'vmware'];
+  if (gpu === 'vmvga') return ['-vga', 'none', '-device', VMVGA_DEVICE];
   if (gpu === 'qxl') return ['-vga', 'qxl'];
   if (gpu === 'std' || gpu === 'VGA') return ['-vga', 'std'];
   return ['-vga', 'std'];
@@ -236,10 +250,6 @@ function defaultMachineType(machineArch) {
     return 'pseries';
   }
   return '';
-}
-
-function isX86MachineType(machineType) {
-  return machineType === 'q35' || machineType === 'pc' || machineType.startsWith('pc-');
 }
 
 function isQ35MachineType(machineType) {
@@ -353,134 +363,6 @@ function resolveDiskAttachment(machineArch, machineType, disk, index) {
   };
 }
 
-function ensureFile(filePath) {
-  return typeof filePath === 'string' && filePath.length > 0 && fs.existsSync(filePath);
-}
-
-function deriveStableMacAddress(machineId) {
-  const digest = crypto.createHash('sha256').update(String(machineId || 'sanaka')).digest();
-  const bytes = [0x52, 0x54, 0x00, digest[0], digest[1], digest[2]];
-  return bytes.map((value) => value.toString(16).padStart(2, '0')).join(':');
-}
-
-function resolveQemuShareDir(binaryPath) {
-  const candidates = [
-    path.resolve(path.dirname(binaryPath), '../share/qemu'),
-    path.resolve(path.dirname(binaryPath), 'share'),
-    path.resolve(path.dirname(binaryPath), '../share'),
-    '/usr/share/qemu',
-    '/usr/local/share/qemu',
-    '/opt/homebrew/share/qemu'
-  ];
-
-  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
-}
-
-function resolveFirmwarePair(customFirmware, runtimeDir, guestArch, autoCodeCandidates, autoVarsCandidates) {
-  const customCodePath = customFirmware?.code_path || '';
-  const customVarsPath = customFirmware?.vars_path || '';
-
-  if (customCodePath) {
-    if (!ensureFile(customCodePath)) {
-      throw new Error(`UEFI firmware code file was not found: ${customCodePath}`);
-    }
-
-    if (customVarsPath) {
-      if (!ensureFile(customVarsPath)) {
-        throw new Error(`UEFI firmware vars file was not found: ${customVarsPath}`);
-      }
-      return {
-        codePath: customCodePath,
-        varsPath: customVarsPath
-      };
-    }
-
-    return {
-      codePath: customCodePath,
-      varsPath: ''
-    };
-  }
-
-  const codePath = autoCodeCandidates.find(ensureFile);
-  const varsTemplatePath = autoVarsCandidates.find(ensureFile);
-
-  if (!codePath) {
-    throw new Error('UEFI firmware was not found. Install firmware files or provide a custom pflash CODE file.');
-  }
-
-  if (!varsTemplatePath) {
-    return {
-      codePath,
-      varsPath: ''
-    };
-  }
-
-  const varsPath = path.join(runtimeDir, `uefi-${guestArch}-vars.fd`);
-  if (!fs.existsSync(varsPath)) {
-    fs.copyFileSync(varsTemplatePath, varsPath);
-  }
-
-  return {
-    codePath,
-    varsPath
-  };
-}
-
-function resolveUefiFirmware(binaryPath, machineType, guestArch, runtimeDir, customFirmware) {
-  const shareDir = resolveQemuShareDir(binaryPath);
-
-  if (guestArch === 'x86_64' || guestArch === 'i386') {
-    if (!isX86MachineType(machineType)) {
-      throw new Error(`UEFI requires a PC-compatible machine type. Current machine type: ${machineType}.`);
-    }
-
-    const autoCodeCandidates = shareDir
-      ? [
-          guestArch === 'x86_64'
-            ? path.join(shareDir, 'edk2-x86_64-code.fd')
-            : path.join(shareDir, 'edk2-i386-code.fd')
-        ]
-      : [];
-    const autoVarsCandidates = shareDir
-      ? [
-          path.join(shareDir, 'edk2-i386-vars.fd')
-        ]
-      : [];
-
-    return resolveFirmwarePair(customFirmware, runtimeDir, guestArch, autoCodeCandidates, autoVarsCandidates);
-  }
-
-  if (guestArch === 'aarch64' || guestArch === 'arm') {
-    if (machineType !== 'virt') {
-      throw new Error(`UEFI for ${guestArch} requires the virt machine type. Current machine type: ${machineType}.`);
-    }
-
-    const autoCodeCandidates = [
-      '/opt/homebrew/share/qemu/edk2-aarch64-code.fd',
-      '/usr/local/share/qemu/edk2-aarch64-code.fd',
-      '/usr/share/qemu/edk2-aarch64-code.fd',
-      '/opt/homebrew/share/qemu/AAVMF_CODE.fd',
-      '/usr/local/share/qemu/AAVMF_CODE.fd',
-      '/usr/share/qemu/AAVMF_CODE.fd',
-      '/opt/homebrew/share/qemu/QEMU_EFI.fd',
-      '/usr/local/share/qemu/QEMU_EFI.fd',
-      '/usr/share/qemu/QEMU_EFI.fd'
-    ];
-    const autoVarsCandidates = [
-      '/opt/homebrew/share/qemu/edk2-arm-vars.fd',
-      '/usr/local/share/qemu/edk2-arm-vars.fd',
-      '/usr/share/qemu/edk2-arm-vars.fd',
-      '/opt/homebrew/share/qemu/AAVMF_VARS.fd',
-      '/usr/local/share/qemu/AAVMF_VARS.fd',
-      '/usr/share/qemu/AAVMF_VARS.fd'
-    ];
-
-    return resolveFirmwarePair(customFirmware, runtimeDir, guestArch, autoCodeCandidates, autoVarsCandidates);
-  }
-
-  throw new Error(`UEFI is not supported yet for ${guestArch} machines.`);
-}
-
 class QemuCommandBuilder {
   build({ machine, environment, runtimePaths, displayConfig, host }) {
     const guestArch = machine.system.arch;
@@ -498,7 +380,21 @@ class QemuCommandBuilder {
       throw new Error('Machine display device is not configured yet.');
     }
 
-    const binaryKey = resolveBinaryKey(guestArch);
+    const vmvga = machine.display.gpu === 'vmvga';
+    if (vmvga) {
+      if (!['win32', 'android'].includes(host.platform) || !['i386','x86_64'].includes(guestArch) || !isX86MachineType(machine.system.machine_type)) {
+        throw new Error('VMware SVGA 3D requires a Windows host or Android 3D runtime and an x86 PC guest.');
+      }
+      const hardware = machine.system.accelerator === 'whpx' && host.platform === 'win32'
+        && hostFamily(host.arch) === 'x86' && environment.binaries.vmvga?.whpx;
+      if (!hardware && !['tcg', 'mttcg'].includes(machine.system.accelerator)) {
+        throw new Error('此 3D 引擎不支持所选加速方式，请选择 TCG 或多线程 TCG。');
+      }
+      if (!environment.binaries.vmvga?.path || !environment.binaries.vmvga.found) {
+        throw new Error('VMware SVGA 3D is unavailable. Select a Sanaka build with VMVGA or switch to Standard VGA.');
+      }
+    }
+    const binaryKey = vmvga ? 'vmvga' : resolveBinaryKey(guestArch);
     const binary = environment.binaries[binaryKey];
 
     if (!binary?.found || !binary.path) {
@@ -524,7 +420,7 @@ class QemuCommandBuilder {
     const machineType = machine.system?.machine_type || defaultMachineType(guestArch);
 
     if (machineType) {
-      args.push('-machine', machineType);
+      args.push('-machine', vmvga ? `${machineType},vmport=on` : machineType);
     }
 
     if (guestFamily(guestArch) === 'x86' && isQemu1100(binary.version)) {
@@ -532,6 +428,16 @@ class QemuCommandBuilder {
     }
 
     args.push('-accel', mapAcceleratorArg(accelerator));
+    const tokenizedUserArgs = tokenizeUserArgs(machine.advanced?.qemu_args || '');
+    const { passthroughArgs, userNetdevExtras, cpuModel: legacyCpu } = splitAdvancedUserArgs(tokenizedUserArgs);
+    const android = host.platform === 'android';
+    const defaultCpu = android && guestArch === 'aarch64' && machineType.startsWith('virt') ? 'cortex-a57' : '';
+    const cpuModel = (machine.system.cpu_model ?? legacyCpu)?.trim()
+      || (vmvga ? (guestArch === 'i386' ? 'qemu32' : accelerator === 'whpx' ? 'qemu64,-svm' : 'max') : defaultCpu);
+    if (cpuModel) {
+      if (/^[-,]|[\x00\r\n]|^help$|^[^,]*\s/i.test(cpuModel)) throw new Error('Invalid CPU model.');
+      args.push('-cpu', cpuModel);
+    }
 
     args.push('-m', String(machine.system?.memory_mib || 2048));
     args.push('-smp', String(machine.system?.cpu_cores || 2));
@@ -541,24 +447,39 @@ class QemuCommandBuilder {
       args.push('-boot', `order=${bootOrder}`);
     }
 
-    const qmpAddress =
-      runtimePaths.qmp.transport === 'unix'
+    if (android) {
+      args.push('-monitor', 'stdio');
+    } else {
+      const qmpAddress = runtimePaths.qmp.transport === 'unix'
         ? `unix:${runtimePaths.qmp.path},server=on,wait=off`
         : `tcp:${runtimePaths.qmp.host}:${runtimePaths.qmp.port},server=on,wait=off`;
-    args.push('-qmp', qmpAddress);
+      args.push('-qmp', qmpAddress);
+    }
 
+    const sanaka = host.biosDir && ['x86_64','i386'].includes(guestArch) && isX86MachineType(machineType)
+      && !(machine.system?.uefi && machine.advanced?.firmware?.code_path)
+      && !passthroughArgs.some(arg => /^--?(bios|pflash|kernel|initrd|append|readconfig)(=|$)|(?:^|,)(?:firmware=|if=pflash|pflash[01]=|splash=)/.test(arg));
     if (machine.system?.uefi) {
-      const firmware = resolveUefiFirmware(
+      const firmware = (host.resolveUefiFirmware || resolveUefiFirmware)(
         binary.path,
         machineType,
         guestArch,
         runtimePaths.runtimeDir,
-        machine.advanced?.firmware
+        machine.advanced?.firmware,
+        sanaka && host.platform === 'linux' ? `${host.biosDir}/edk2` : undefined
       );
       args.push('-drive', `if=pflash,format=raw,readonly=on,file=${normalizeQemuFilePath(firmware.codePath, host.platform)}`);
       if (firmware.varsPath) {
         args.push('-drive', `if=pflash,format=raw,file=${normalizeQemuFilePath(firmware.varsPath, host.platform)}`);
       }
+    }
+    if (sanaka) {
+      const language = /^zh(?:[-_]|$)/i.test(host.language || '') ? 'chn' : 'eng';
+      if (machine.system.uefi) args.push('-kernel', normalizeQemuFilePath(`${host.biosDir}/sanaka-${guestArch}-${language}.efi`, host.platform));
+      else args.push('-bios', normalizeQemuFilePath(`${host.biosDir}/bios-sanaka-${language}.bin`, host.platform));
+      const { bios_hold, bios_speed } = machine.system;
+      args.push('-fw_cfg', `name=opt/sanaka/hold,string=${[2, 5, 8].includes(bios_hold) ? bios_hold : 5}`,
+        '-fw_cfg', `name=opt/sanaka/speed,string=${[0, 1, 2].includes(bios_speed) ? bios_speed : 1}`);
     }
 
     if (machine.display.gpu !== 'none') {
@@ -587,7 +508,8 @@ class QemuCommandBuilder {
     });
 
     if (needsScsiController) {
-      args.push('-device', resolveScsiController(guestArch, machineType));
+      const win7Sas = guestArch === 'x86_64' && machine.template?.key === 'win7';
+      args.push('-device', win7Sas ? 'mptsas1068,id=scsi0' : resolveScsiController(guestArch, machineType));
     }
 
     if (needsSataController) {
@@ -605,9 +527,6 @@ class QemuCommandBuilder {
       args.push('-drive', driveArgs.join(','));
       args.push('-device', diskAttachments[index].device);
     });
-
-    const tokenizedUserArgs = tokenizeUserArgs(machine.advanced?.qemu_args || '');
-    const { passthroughArgs, userNetdevExtras } = splitAdvancedUserArgs(tokenizedUserArgs);
 
     if (userNetdevExtras.length > 0) {
       if (!machine.network?.enabled) {
@@ -635,19 +554,36 @@ class QemuCommandBuilder {
       }
       const netdev = netdevParts.join(',');
       const machineMac = deriveStableMacAddress(machine.id);
-      args.push('-netdev', netdev, '-device', `${machine.network.card},netdev=net0,mac=${machineMac}`);
+      // A NIC option ROM can take over VGA during local boot fallback. Keep explicit PXE requests.
+      const pxe = passthroughArgs.some((arg,i) => (arg.startsWith('-boot=') || passthroughArgs[i-1] === '-boot') && /(?:^|=)[acdn]*n/.test(arg));
+      const rom = sanaka && !pxe ? ',romfile=' : '';
+      args.push('-netdev', netdev, '-device', `${machine.network.card},netdev=net0,mac=${machineMac}${rom}`);
+    } else if (android || vmvga || machine.template?.key === 'win7' || (sanaka && !passthroughArgs.some(arg=>/^--?(?:nic|net|netdev)(?:=|$)/.test(arg)))) {
+      args.push('-nic', 'none');
     }
 
     if (machine.peripherals?.usb_tablet) {
-      args.push('-usb', '-device', 'usb-tablet');
+      if (android && ['arm', 'aarch64', 'riscv64', 'ppc64'].includes(guestArch)) {
+        args.push('-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0');
+      } else {
+        args.push('-usb', '-device', 'usb-tablet');
+      }
+    } else if (['x86_64','i386'].includes(guestArch) && isX86MachineType(machineType) && !passthroughArgs.includes('-usb')) {
+      args.push('-usb');
     }
 
-    args.push(...mapAudioDevice(machine, machine.advanced?.audio_backend, host.platform));
-
-    args.push(
-      '-vnc',
-      `127.0.0.1:${displayConfig.displayNumber},websocket=${displayConfig.websocketPort}`
-    );
+    if (android) {
+      const audio = mapAudioDevice(machine, 'none', 'android');
+      if (audio.length) {
+        audio[audio.length - 1] += ',audiodev=audio0';
+        args.push('-audiodev', 'wav,id=audio0,path=audio.pipe,out.frequency=48000,timer-period=5000', ...audio);
+      }
+      args.push('-vnc', 'unix:screen.sock');
+      if (!passthroughArgs.includes('-rtc')) args.push('-rtc', 'base=localtime');
+    } else {
+      args.push(...mapAudioDevice(machine, machine.advanced?.audio_backend, host.platform));
+      args.push('-vnc', `127.0.0.1:${displayConfig.displayNumber},websocket=${displayConfig.websocketPort}`);
+    }
 
     args.push(...passthroughArgs);
 
@@ -666,6 +602,7 @@ class QemuCommandBuilder {
 }
 
 module.exports = {
+  VMVGA_DEVICE,
   QemuCommandBuilder,
   chooseAccelerator,
   resolveBinaryKey,

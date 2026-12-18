@@ -1,14 +1,12 @@
 # Sanaka Tools XP build + installer script
 # Single entry point for Windows builds
-# Targets: Windows XP through Windows 11+
+# Targets: Windows 2000 SP4 through Windows 11+
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectDir = Split-Path -Parent $ScriptDir
 $RepoDir = Split-Path -Parent $ProjectDir
 
-$SrcFile = Join-Path $ProjectDir "src\sanaka_tools.c"
 $DistDir = Join-Path $ProjectDir "dist"
-$OutExe = Join-Path $DistDir "sanaka_clipboard.exe"
 $NsiFile = Join-Path $ProjectDir "installer\sanaka-tools.nsi"
 
 # Known MinGW32 gcc locations
@@ -61,25 +59,18 @@ if (-not $makensis) {
 
 Write-Host "[FOUND] gcc: $gcc"
 Write-Host "[FOUND] makensis: $makensis"
-Write-Host "[1/2] Compiling sanaka_clipboard.exe ..."
-
+if ((& $gcc -dumpmachine) -notmatch '^i.86-') { throw 'The clipboard client must use a 32-bit MinGW compiler' }
 $Mingw32Dir = Split-Path -Parent $gcc
 $env:PATH = "$Mingw32Dir;$env:PATH"
+if (-not (Test-Path $DistDir)) { New-Item -ItemType Directory -Path $DistDir | Out-Null }
 
-if (-not (Test-Path $DistDir)) {
-    New-Item -ItemType Directory -Path $DistDir | Out-Null
-}
+Write-Host "[2/3] Building Windows 7 display support ..."
+& (Join-Path $ScriptDir 'build-aero.ps1') -Gcc32 $gcc
+if (!$?) { throw 'Aero build failed' }
+& (Join-Path $ScriptDir 'build-files.ps1')
+Write-Host "[3/3] Building setup.exe ..."
 
-& $gcc -std=c89 -Os -s -mwindows -DWINVER=0x0501 -D_WIN32_WINNT=0x0501 -Wall -Wextra -o $OutExe $SrcFile -lws2_32 -liphlpapi -lshell32
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "[ERROR] Compilation failed (exit $LASTEXITCODE)"
-    exit 1
-}
-Write-Host "[OK] $OutExe"
-
-Write-Host "[2/2] Building setup.exe ..."
-
-& $makensis $NsiFile
+& $makensis /INPUTCHARSET UTF8 $NsiFile
 if ($LASTEXITCODE -ne 0) {
     Write-Error "[ERROR] Installer build failed (exit $LASTEXITCODE)"
     exit 1

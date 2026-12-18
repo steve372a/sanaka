@@ -1,0 +1,172 @@
+# Sanaka 固件中英对照表（UTF-8，每列用一个制表符分隔）
+# 标识符	英文原文	中文译文
+# 润色时只改第三列。保留 \n、开头的空格、%s、%d、%04x 等格式符及其顺序。构建时会检查格式符。
+# %s 在首行是固件实际版本号。光盘代码用四位十六进制表示。\n\n 表示换行后再留一行。
+# 启动信息与错误提示
+boot.version	SeaBIOS (version %s)\n	SeaBIOS (版本 %s)\n
+boot.cd	Booting from DVD/CD...\n	正在从光盘启动…\n
+boot.cd_error	Boot failed: Could not read from CDROM (code %04x)\n	启动失败，无法读取光盘（错误代码 %04x）\n
+boot.hd	Booting from Hard Disk...\n	正在从硬盘启动…\n
+boot.disk_error	Boot failed: could not read the boot disk\n\n	启动失败，无法读取启动盘。\n\n
+boot.signature	Boot failed: not a bootable disk\n\n	启动失败，此磁盘不可引导。\n\n
+boot.floppy	Booting from Floppy...\n	正在从软盘启动…\n
+boot.rom	Booting from ROM...\n	正在从 ROM 启动…\n
+boot.cbfs	Booting from CBFS...\n	正在从 CBFS 启动…\n
+boot.none	No bootable device.\n	无法找到启动设备。\n
+boot.retry	No bootable device.  Retrying in %d seconds.\n	无法找到启动设备。将在 %d 秒后重试。\n
+boot.reset	Rebooting.\n	正在重新启动。\n
+boot.uuid	Machine UUID %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n	虚拟机 UUID %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n
+boot.efi	Sanaka UEFI\n	Sanaka UEFI\n
+boot.usb	Booting from USB...\n	正在从 USB 设备启动…\n
+boot.network	Booting from Network...\n	正在从网络启动…\n
+boot.empty	Boot failed: no media present.\n\n	启动失败，未插入介质。\n\n
+boot.loader	Boot failed: no EFI loader found.\n\n	启动失败，找不到 EFI 引导程序。\n\n
+boot.returned	Boot failed: EFI loader returned.\n\n	启动失败，EFI 引导程序已退出。\n\n
+# SeaBIOS 启动菜单
+boot.setup	\nSanaka BIOS Setup - current boot only\n  F12   Select boot device\n  Enter Continue with configured boot order\n	\nSanaka BIOS 设置（仅本次启动有效）\n  F12   选择启动设备\n  Enter 按当前启动顺序继续启动\n
+boot.esc	\nPress ESC for boot menu.\n\n	\n按 Esc 打开启动菜单。\n\n
+boot.select	Select boot device:\n\n	请选择启动设备：\n\n
+boot.unknown	Unknown	未知设备
+boot.option	Legacy option rom	传统扩展 ROM
+boot.item	%c. %s\n	%c. %s\n
+# 传统菜单的设备说明片段。实际设备型号、总线地址、容量和盘符由固件填入。
+device.floppy	Floppy [drive 	软盘 [驱动器 
+device.optical	DVD/CD	光盘
+device.disk	 Hard-Disk	 硬盘
+device.drive	 Drive 	 驱动器 
+device.other	 Device]	 设备]
+device.virtio	Virtio disk	Virtio 磁盘
+device.sd	SD card	SD 卡
+device.mmc	MMC drive	MMC 驱动器
+device.ram	Ramdisk	内存盘
+device.nvme	NVMe NS 	NVMe 命名空间 
+device.block	-byte blocks + 	 字节块 + 
+device.meta	-byte metadata	 字节元数据
+device.size	iBytes)	iB)
+# 可信平台模块（TPM）
+tpm.menu	\nt. TPM Configuration\n	\nt. TPM 设置\n
+tpm.restart	Requiring a reboot to activate the TPM.\n	需要重新启动才能激活 TPM。\n
+tpm.no_owner	TPM does not have an owner.\n	TPM 尚未设置所有者。\n
+tpm.cleared	Owner successfully cleared.\nYou will need to enable/activate the TPM again.\n\n	已清除所有者。\n请重新启用并激活 TPM。\n\n
+tpm.remove	Must first remove owner.\n	请先移除所有者。\n
+tpm.first	TPM must first be enable.\n	请先启用 TPM。\n
+tpm.setting	Installation of owner %s.\n	设置所有者的权限%s。\n
+tpm.yes	enabled	已开启
+tpm.no	disabled	已关闭
+tpm.error	Op %d: An error occurred: 0x%x\n	操作 %d 失败，错误代码 0x%x\n
+tpm.state	\nThe current state of the TPM is:\n	\nTPM 当前状态如下\n
+tpm.enabled	  Enabled	  已启用
+tpm.disabled	  Disabled	  已禁用
+tpm.active	 and active\n	，已激活\n
+tpm.inactive	 and deactivated\n	，未激活\n
+tpm.owned	  Ownership has been taken\n	  已设置所有者\n
+tpm.unowned	  Ownership has not been taken\n	  尚未设置所有者\n
+tpm.allowed	  A user can take ownership of the TPM\n	  允许用户取得 TPM 所有权\n
+tpm.blocked	  Taking ownership of the TPM has been disabled\n	  已禁止取得 TPM 所有权\n
+tpm.note	\nNote: To make use of all functionality, the TPM must be enabled and active.\n	\n提示：启用并激活 TPM 后才能使用全部功能。\n
+tpm.options	\nAvailable options are:\n	\n可用选项如下\n
+tpm.disable	 d. Disable the TPM\n	 d. 禁用 TPM\n
+tpm.deactivate	 v. Deactivate the TPM\n	 v. 停用 TPM\n
+tpm.prevent	 p. Prevent installation of an owner\n	 p. 禁止设置所有者\n
+tpm.allow	 s. Allow installation of an owner\n	 s. 允许设置所有者\n
+tpm.activate	 a. Activate the TPM\n	 a. 激活 TPM\n
+tpm.enable	 e. Enable the TPM\n	 e. 启用 TPM\n
+tpm.clear	 c. Clear ownership\n	 c. 清除所有权\n
+tpm.help	The Trusted Platform Module (TPM) is a hardware device in this machine.\nIt can help verify the integrity of system software.\n\n	可信平台模块（TPM）是本机的硬件设备。\n它可以帮助验证系统软件的完整性。\n\n
+tpm.failed	TPM is not working correctly.\n	TPM 工作异常。\n
+tpm.exit	\nIf no change is desired or if this menu was reached by mistake, press ESC to\nreboot the machine.\n	\n如果无需更改或误入此菜单，请按 Esc 重新启动。\n
+tpm.toggle	\nToggle active PCR banks by pressing number key\n\n	\n按数字键切换要激活的 PCR 组。\n\n
+tpm.bank	  %d: %s	  %d：%s
+tpm.on	 (enabled)	（已启用）
+tpm.back	\nESC: return to previous menu without changes\n	\nEsc  放弃更改并返回上一级菜单\n
+tpm.apply	A  : activate selection\n	A    激活所选项目\n
+tpm.clear2	1. Clear TPM\n	1. 清除 TPM\n
+tpm.banks	2. Change active PCR banks\n	2. 更改已激活的 PCR 组\n
+# 开机画面
+splash.setup	Press F2 to enter BIOS Setup	请按下 F2 以打开 BIOS 设置菜单
+splash.select	Press F12 to enter Boot Menu	请按下 F12 以打开启动选项菜单
+# F2、F12 和系统工具
+menu.0	Startup settings	启动设置
+menu.1	Choose a boot device	选择启动设备
+menu.2	Boot priority	第一启动项
+menu.3	Splash duration	开机画面时长
+menu.4	Animation speed	菜单动画速度
+menu.5	Auto	自动
+menu.6	Floppy	软盘
+menu.7	Disk	硬盘
+menu.8	CD/DVD	光盘
+menu.9	Network	网络
+menu.10	USB	USB 盘
+menu.11	2 sec	2 秒
+menu.12	5 sec	5 秒
+menu.13	8 sec	8 秒
+menu.14	Relaxed	舒缓
+menu.15	Standard	标准
+menu.16	Fast	快速
+menu.17	Save and boot	保存并启动
+menu.18	Cancel	取消
+menu.19	For this boot only	仅本次生效，不改变启动顺序
+menu.20	Click an icon to boot	点击图标启动
+menu.21	Continue	继续启动
+menu.22	No devices detected	未检测到启动设备
+menu.23	Back	返回
+menu.24	Saved to Sanaka for the next power-on	保存到 Sanaka，时长将在下次开机生效
+menu.25	Offline · this boot only	未连接 Sanaka，仅本次有效
+menu.26	Sanaka	Sanaka
+menu.27	F2	F2
+menu.28	F12	F12
+menu.29	Esc	Esc
+menu.30	F10	F10
+menu.31	MiB	MiB
+menu.32	GiB	GiB
+menu.33	Device	启动项
+menu.34	One-time boot	仅本次启动
+menu.64	System tools	系统工具
+menu.65	Temporary date and time	临时日期与时间
+menu.66	Performance test	性能测试
+menu.67	Until power off	仅本次运行有效
+menu.68	Year	年
+menu.69	Month	月
+menu.70	Day	日
+menu.71	Hour	时
+menu.72	Min	分
+menu.73	Sec	秒
+menu.74	Run test	开始测试
+menu.75	Run again	再测一次
+menu.76	Total score	综合得分
+menu.77	CPU	处理器
+menu.78	Disk	磁盘
+menu.79	Graphics	显卡
+menu.80	3D rendering	3D 渲染
+menu.81	Single core	单核整数
+menu.82	M iterations/s	百万次/秒
+menu.83	Read	读取
+menu.84	Temp write	临时文件写入
+menu.85	MB/s	MB/s
+menu.86	Framebuffer	显存写入
+menu.87	SVGA 3D clear + readback	SVGA 3D 清屏与回读
+menu.88	passes/s	次/秒
+menu.89	Unavailable	不可用
+menu.90	Not tested	未测试
+menu.91	Testing	测试中
+menu.92	pts	分
+menu.93	Back	返回
+menu.94	Only a temporary file is written	仅写入临时文件，不改动虚拟硬盘
+menu.95	Save and boot to apply · resets on power off	更改时间后选择保存并启动，关机后恢复
+menu.96	Testing…	测试中…
+menu.97	Disabled or readback failed	未启用或未通过回读
+menu.98	Measured tasks only	按实测项目计分
+menu.99	Write	写入
+menu.131	Miscellaneous	杂项
+menu.132	Graphics test	显卡测试
+menu.133	3D test	3D 测试
+menu.134	fps	fps
+menu.135	2 colors	2 色
+menu.136	16 colors	16 色
+menu.137	256 colors	256 色
+menu.138	65,536 colors	65536 色
+menu.139	16-bit color	16 位色
+menu.140	32-bit color	32 位色
+menu.141	Refresh test	刷新率测试
+menu.142	Animation	动画帧率
+menu.143	3D scenes	3D 场景

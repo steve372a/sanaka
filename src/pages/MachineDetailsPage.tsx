@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MachineVisual } from '../components/MachineVisual';
+import { AndroidActions } from '../android/Controls';
 import { StatusChip } from '../components/Field';
 import type { SakaMachine } from '../domain/schemas';
 import { useT } from '../hooks/useT';
@@ -179,6 +180,7 @@ export function MachineDetailsPage() {
   const navigate = useNavigate();
   const t = useT();
   const pendingConsolePathRef = useRef<string | null>(null);
+  const [chooseBoot, setChooseBoot] = useState(false);
 
   useEffect(() => {
     const pathParam = params.get('path');
@@ -201,7 +203,7 @@ export function MachineDetailsPage() {
     navigate(consoleRoute(pendingRuntimeState.machineId, draft.filePath), { replace: true });
   }, [draft?.filePath, draft?.machine.id, getRuntimeStateForMachine, navigate]);
 
-  if (!draft) {
+  if (!draft || (window.SanakaNative && params.get('path') && !isSameMachinePath(draft.filePath, params.get('path')))) {
     return <div className="page-loading">{t('common.loading')}</div>;
   }
 
@@ -222,8 +224,12 @@ export function MachineDetailsPage() {
     })
     : t('common.disabled');
 
-  const handlePlayClick = (origin: FullscreenTransitionOrigin) => {
+  const handlePlayClick = (origin: FullscreenTransitionOrigin, confirmed = false) => {
     if (!draft.filePath || !qemuAvailable) return;
+    if (window.SanakaNative && !confirmed && !isMachineRunning && !machine.disks.length && !machine.media.iso) {
+      setChooseBoot(true);
+      return;
+    }
     if (isMachineRunning) {
       triggerTransition('console', () => {
         navigate(consoleRoute(machine.id, draft.filePath!));
@@ -285,6 +291,7 @@ export function MachineDetailsPage() {
             )}
             <button
               className="button details-edit-button"
+              disabled={!!window.SanakaNative && isMachineRunning}
               type="button"
               onClick={() => navigate('/machines/new')}
             >
@@ -343,6 +350,7 @@ export function MachineDetailsPage() {
           </div>
         </section>
 
+        {window.SanakaNative && draft.filePath && !isMachineRunning && <AndroidActions machine={machine} chooseBoot={chooseBoot} close={() => setChooseBoot(false)} confirm={origin => { setChooseBoot(false); handlePlayClick(origin, true); }} />}
         {/* 危险操作区域 */}
         {draft.filePath && (
           <section className="details-danger-section">
@@ -350,10 +358,11 @@ export function MachineDetailsPage() {
             <div className="details-danger-card">
               <div className="details-danger-info">
                 <strong>{t('details.deleteTitle')}</strong>
-                <p>{t('details.deleteDescription')}</p>
+                <p>{window.SanakaNative ? '可在设置中恢复，镜像仍会占用手机空间。' : t('details.deleteDescription')}</p>
               </div>
               <button
                 className="icon-button icon-button--danger"
+                disabled={!!window.SanakaNative && isMachineRunning}
                 type="button"
                 onClick={() => setDeleteTarget({ path: draft.filePath!, title: machine.title })}
                 aria-label={t('details.deleteMachine')}

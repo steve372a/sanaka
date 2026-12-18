@@ -24,6 +24,37 @@ afterEach(() => {
 });
 
 describe('DiskImageManager import', () => {
+  it('creates an image in the draft and lists it without reopening the editor', async () => {
+    const user = userEvent.setup();
+    const changed = vi.fn();
+    const disks = {
+      draftFolder: vi.fn(async ()=>'D:/temp/draft'),
+      prepareManaged: vi.fn(async ()=>({ok:true,relativePath:'Disks/xp.qcow2'})),
+      listLocalImages: vi.fn(async ()=>({images:[{path:'Disks/xp.qcow2',name:'xp.qcow2',format:'qcow2',size:20,unit:'GB'}]}))
+    };
+    window.electronAPI = {disks} as unknown as Window['electronAPI'];
+    render(<DiskImageManager isOpen machineId="new-vm" onClose={()=>{}} existingDisks={[]} onDisksChange={changed} defaultInterface="ide"/>);
+    await user.click(await screen.findByText('创建镜像'));
+    await user.type(screen.getByRole('textbox'),'xp');
+    await user.click(screen.getByText('diskManager.create.button'));
+    expect(await screen.findByRole('status')).toHaveTextContent('xp.qcow2');
+    expect(changed.mock.calls[0][0][0]).toMatchObject({path:'Disks/xp.qcow2',storage_mode:'managed',pending_create:undefined});
+    await user.click(screen.getByText('浏览本地'));
+    expect(await screen.findByText('xp.qcow2')).toBeTruthy();
+    expect(disks.listLocalImages).toHaveBeenCalledWith('D:/temp/draft');
+  });
+
+  it('keeps a standalone disk detached and displays the true partition proportions',async()=>{
+    const user=userEvent.setup(), changed=vi.fn();
+    const workspace=vi.fn(async()=>({ok:true,sectors:8192,parts:[{number:1,start:2048,size:4096,format:'',label:''}]}));
+    window.electronAPI={disks:{workspace},dialogs:{pickDisk:async()=>({path:'C:/xp.qcow2'})}} as unknown as Window['electronAPI'];
+    render(<DiskImageManager isOpen onClose={()=>{}} existingDisks={[]} onDisksChange={changed} defaultInterface="ide"/>);
+    await user.click(await screen.findByText('diskManager.tabs.partitions'));
+    await user.click(screen.getByText('单独打开镜像'));
+    await screen.findByRole('button',{name:'删除镜像文件'});
+    await waitFor(()=>expect(Array.from(document.querySelectorAll<HTMLElement>('.partition-map button'),el=>el.style.width)).toEqual(['25%','50%','25%']));
+    expect(changed).not.toHaveBeenCalled();
+  });
   it('shows a success notice with a circled check after importing an image', async () => {
     const user = userEvent.setup();
     const onDisksChange = vi.fn();

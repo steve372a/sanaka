@@ -35,15 +35,12 @@ async function main() {
   const workspace = await isoService.createTemporaryWorkspace('sanaka-tools-src-');
   try {
     const binDir = path.join(workspace, 'bin');
-    const configDir = path.join(workspace, 'config');
     await fs.mkdir(binDir, { recursive: true });
-    await fs.mkdir(configDir, { recursive: true });
 
     await fs.writeFile(path.join(workspace, 'autorun.inf'), '[autorun]\nopen=setup.exe\nlabel=Sanaka Tools\n', 'utf8');
     await fs.copyFile(path.join(repoDir, 'sanaka-tools', 'README.md'), path.join(workspace, 'readme.txt'));
     await fs.copyFile(path.join(repoDir, 'sanaka-tools', 'dist', 'setup.exe'), path.join(workspace, 'setup.exe'));
-    await fs.copyFile(path.join(repoDir, 'sanaka-tools', 'config', 'sanaka-clipboard.ini'), path.join(configDir, 'sanaka-clipboard.ini'));
-    await fs.copyFile(path.join(repoDir, 'sanaka-tools', 'dist', 'sanaka_clipboard.exe'), path.join(binDir, 'sanaka_clipboard.exe'));
+    await fs.copyFile(path.join(repoDir, 'sanaka-tools', 'dist', 'SanakaTools.exe'), path.join(binDir, 'SanakaTools.exe'));
     await isoService.createFromDirectory({
       sourceDirectory: workspace,
       outputPath,

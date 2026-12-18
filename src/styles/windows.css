@@ -1,0 +1,34 @@
+.windows-shell .app-shell--desktop .app-sidebar {
+  background:var(--accent-panel-soft);
+  backdrop-filter:none !important;
+}
+.windows-shell[data-theme=dark] .app-sidebar { background:var(--accent-panel); }
+.windows-shell .app-sidebar :is(.workspace-sidebar__item--active,.workspace-sidebar__utility--active) {
+  color:color-mix(in srgb,var(--text) 75%,var(--primary-strong));
+}
+.windows-shell .app-shell__content { background:var(--bg) !important; }
+.windows-shell .app-shell--console .app-shell__window,
+.windows-shell .app-shell__content--console { background:#17121e !important; }
+.windows-shell .app-shell--desktop .app-dragbar { display:block; height:38px; }
+.windows-shell .app-shell--desktop .console-topbar { top:38px; }
+.windows-shell .app-shell--desktop :is(.page--console,.page--vnc-viewer) .console-viewport { margin-top:84px; }
+.windows-shell .app-dragbar--sidebar { width:100%; }
+.windows-shell .app-shell__surface .app-shell__content {
+  margin-top:38px; height:calc(100% - 38px); min-height:0; padding-top:10px;
+  box-shadow:0 -38px var(--bg);
+}
+.win-caption {
+  position:fixed; top:0; right:0; height:38px; display:flex;
+  z-index:10001; -webkit-app-region:no-drag; user-select:none;
+}
+.win-caption button {
+  display:grid; place-content:center; border:0; padding:0; width:46px; height:38px;
+  background:transparent; color:inherit; border-radius:0; -webkit-app-region:no-drag;
+}
+.windows-shell:has(.app-shell--console) .win-caption { color:#fff; }
+.win-caption .win-menu { position:fixed; left:8px; top:4px; height:30px; width:34px; border-radius:6px; }
+.win-caption button:hover { background:color-mix(in srgb,currentColor 10%,transparent); }
+.win-caption button:active { background:color-mix(in srgb,currentColor 16%,transparent); }
+.win-caption .win-close:hover { background:#c42b1c; color:white; }
+.win-caption .win-close:active { background:#a62216; color:white; }
+.windows-shell:fullscreen :is(.win-caption,.app-dragbar) { display:none; }

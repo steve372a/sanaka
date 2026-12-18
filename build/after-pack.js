@@ -19,6 +19,7 @@ function makeWindowsQemuCandidates(env = process.env) {
   const candidates = [];
   pushIfString(candidates, env.SANAKA_QEMU_WIN_DIR);
   pushIfString(candidates, env.SANAKA_QEMU_DIR);
+  pushIfString(candidates, path.resolve(__dirname, '../release/qemu/win'));
   pushIfString(candidates, path.join(env.HOME || '', 'sanaka', 'qemu', 'win'));
   pushIfString(candidates, path.join(env.USERPROFILE || '', 'sanaka', 'qemu', 'win'));
 
@@ -102,6 +103,9 @@ async function embedWindowsQemu(context) {
     : path.join(qemuRootDir, 'share');
   await copyIfExists(sourceQemuShareDir, path.join(targetQemuRootDir, 'share', 'qemu'));
   await copyIfExists(path.join(qemuRootDir, 'lib'), path.join(targetQemuRootDir, 'lib'));
+  await copyIfExists(path.join(qemuRootDir, 'licenses'), path.join(targetQemuRootDir, 'licenses'));
+  // Keep the experimental renderer's MinGW DLLs separate from stock QEMU.
+  await copyIfExists(path.join(qemuRootDir, 'vmvga'), path.join(targetQemuRootDir, 'vmvga'));
 
   await Promise.all([
     fsp.rm(path.join(targetQemuRootDir, 'share', 'qemu', 'doc'), { recursive: true, force: true }),
@@ -114,7 +118,19 @@ async function embedWindowsQemu(context) {
 }
 
 exports.default = async function afterPack(context) {
+  const platform=context.electronPlatformName;
+  const resources=platform==='darwin'?path.join(context.appOutDir,'Sanaka.app','Contents','Resources'):path.join(context.appOutDir,'resources');
+  const go=path.resolve(__dirname,'../release/go/bin',process.platform==='win32'?'go.exe':'go');
+  const dest=path.join(resources,platform==='win32'?'sanaka-folder.exe':'sanaka-folder');
+  execFileSync(fs.existsSync(go)?go:'go',['build','-trimpath','-ldflags=-s -w','-o',dest,'.'],{
+    cwd:path.resolve(__dirname,'../folder'),windowsHide:true,
+    env:{...process.env,CGO_ENABLED:'0',GOOS:platform==='win32'?'windows':platform,GOARCH:({0:'386',1:'amd64',2:'arm',3:'arm64'})[context.arch]||'amd64'}
+  });
+  await fsp.copyFile(path.resolve(__dirname,'../folder/GO-LICENSE'),path.join(resources,'GO-LICENSE'));
+  await fsp.copyFile(path.resolve(__dirname,'../folder/USB-LICENSE'),path.join(resources,'USB-LICENSE'));
   if (context.electronPlatformName === 'win32') {
+    await fsp.copyFile(path.resolve(__dirname,'../sanaka-tools/dist/sanaka_files.exe'),path.join(resources,'sanaka_files.exe'));
+    await fsp.copyFile(path.resolve(__dirname,'../sanaka-tools/config/sanaka_files.exe.config'),path.join(resources,'sanaka_files.exe.config'));
     await embedWindowsQemu(context);
     return;
   }

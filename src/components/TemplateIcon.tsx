@@ -11,7 +11,7 @@ interface TemplateIconProps {
 
 function getTemplateAsset(templateKey: string) {
   const key = templateKey.toLowerCase();
-  if (key === 'winxp') return windowsXpIcon;
+  if (key === 'winxp' || key === 'win7') return windowsXpIcon;
   if (key === 'win98') return windows98Icon;
   if (key === 'win11' || key === 'win10') return windows10Icon;
   if (key === 'linux' || key.includes('ubuntu') || key.includes('debian')) return linuxTuxIcon;

@@ -35,7 +35,8 @@ describe('WebExportService', () => {
     const emitProgress = vi.fn((payload) => {
       if (payload.phase === 'completed' || payload.phase === 'failed') resolveCompleted(payload);
     });
-    const service = new WebExportService({ workspace, outputDirectory, emitProgress, platform: 'linux' });
+    // Exercise the real archive utility available on the test host.
+    const service = new WebExportService({ workspace, outputDirectory, emitProgress, platform: process.platform });
 
     await service.start({ sourcePath: machineRef, name: 'Download', includeIso: false, selectedDisks: ['disk-1'] });
     const result = await completed;
@@ -45,6 +46,7 @@ describe('WebExportService', () => {
     const download = await service.resolveDownload(token);
     expect(download.name).toBe('Download.zip');
     expect(download.path.startsWith(outputDirectory)).toBe(true);
+    expect((await fs.readFile(download.path)).subarray(0,4)).toEqual(Buffer.from([80,75,3,4]));
   });
 
   it('rejects attempts to include external host media or disks', async () => {

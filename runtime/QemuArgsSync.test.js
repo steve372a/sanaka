@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   applyControlledEdit,
   buildArgList,
-  normalizeCustomArgs
+  normalizeCustomArgs,
+  removeControlledArg
 } from './QemuArgsSync';
 
 const baseMachine = {
@@ -33,6 +34,15 @@ const baseMachine = {
 };
 
 describe('QemuArgsSync', () => {
+  it('moves legacy CPU settings into the model field without changing core count', () => {
+    const { machine, args } = normalizeCustomArgs(baseMachine, ['-cpu core2duo', '-cpu Haswell,-avx', '-no-reboot']);
+    expect(machine.system).toMatchObject({ cpu_model: 'Haswell,-avx', cpu_cores: 2 });
+    expect(machine.advanced.qemu_args).toBe('-no-reboot');
+    expect(args.map(item => item.raw)).toContain('-cpu Haswell,-avx');
+    expect(applyControlledEdit(machine, 'system.cpu_model', '-cpu -smp')).toBeNull();
+    expect(removeControlledArg(machine, 'system.cpu_model').system.cpu_model).toBe('');
+  });
+
   it('builds controlled args from backend-owned machine semantics', () => {
     const args = buildArgList(baseMachine);
     expect(args.map((item) => item.raw)).toEqual([

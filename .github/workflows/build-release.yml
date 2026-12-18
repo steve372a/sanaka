@@ -15,7 +15,7 @@ concurrency:
 env:
   NODE_VERSION: '20'
   SANAKA_BUILD_ASSETS_TAG: build-assets-v1
-  SANAKA_QEMU_MACOS_VERSION: 11.0.1
+  SANAKA_QEMU_DISPLAY_VERSION: 11.1.1
   SANAKA_QEMU_WINDOWS_VERSION: 11.0.50
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     env:
-      SANAKA_QEMU_WIN_DIR: ${{ github.workspace }}\qemu\win
+      SANAKA_QEMU_WIN_DIR: ${{ github.workspace }}\release\qemu\win
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -41,8 +41,7 @@ jobs:
           $assetDir = Join-Path $env:RUNNER_TEMP 'sanaka-build-assets'
           New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
           $qemuAsset = "sanaka-qemu-$env:SANAKA_QEMU_WINDOWS_VERSION-windows-x64.zip"
-          $version = node -p "require('./package.json').version"
-          gh release download $env:SANAKA_BUILD_ASSETS_TAG --repo $env:GITHUB_REPOSITORY --pattern $qemuAsset --pattern 'SHA256SUMS.txt' --pattern "$version.mp4" --dir $assetDir
+          gh release download $env:SANAKA_BUILD_ASSETS_TAG --repo $env:GITHUB_REPOSITORY --pattern $qemuAsset --pattern 'SHA256SUMS.txt' --dir $assetDir
 
           $checksumLine = Get-Content (Join-Path $assetDir 'SHA256SUMS.txt') | Where-Object { $_ -match [regex]::Escape($qemuAsset) } | Select-Object -First 1
           if (-not $checksumLine) { throw "Missing checksum for $qemuAsset" }
@@ -57,8 +56,38 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $qemuVersion -notmatch [regex]::Escape("version $env:SANAKA_QEMU_WINDOWS_VERSION")) {
             throw "Downloaded QEMU is not runnable or has the wrong version: $qemuVersion"
           }
-          New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE 'video') | Out-Null
-          Copy-Item (Join-Path $assetDir "$version.mp4") (Join-Path $env:GITHUB_WORKSPACE "video\$version.mp4") -Force
+
+      - name: Set up Windows QEMU toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make patch diffutils perl bzip2
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-python-wheel mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-pixman mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-libslirp mingw-w64-ucrt-x86_64-dtc
+            mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-libepoxy mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-zstd
+
+      - name: Build QEMU with Sanaka VNC for WHPX and SVGA 3D
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          bash scripts/build-vmvga-windows.sh
+          bash scripts/build-qemu-sanaka-windows.sh
+
+      - name: Build desktop shell helper
+        if: hashFiles('sanaka-tools/dist/sanaka_files.exe') == ''
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force sanaka-tools/dist | Out-Null
+          $refs = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\WPF"
+          & "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /main:SanakaFiles /out:sanaka-tools\dist\sanaka_files.exe "/r:$refs\WindowsBase.dll" "/r:$refs\UIAutomationClient.dll" "/r:$refs\UIAutomationTypes.dll" /r:System.Runtime.Serialization.dll /r:System.ServiceModel.Web.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.ServiceProcess.dll sanaka-tools\src\Files.cs
 
       - name: Install dependencies
         run: npm ci
@@ -87,6 +116,10 @@ jobs:
           Stop-Process -Id $probe.Id -Force
           Wait-Process -Id $probe.Id -ErrorAction SilentlyContinue
           Write-Host "Packaged QEMU loaded the PC BIOS with -L $qemuDataDir"
+          python scripts/test-qemu-display.py --qemu $qemuExe --bios $qemuDataDir
+          if ($LASTEXITCODE -ne 0) { throw 'WHPX-capable QEMU display check failed' }
+          $svga = Join-Path $env:GITHUB_WORKSPACE 'release\win-unpacked\resources\qemu\vmvga\qemu-system-x86_64.exe'
+          python scripts/test-qemu-display.py --qemu $svga --bios $qemuDataDir
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -99,7 +132,7 @@ jobs:
     name: macOS aarch64
     runs-on: macos-15
     env:
-      SANAKA_QEMU_BUILD_DIR: ${{ github.workspace }}/qemu/macos
+      SANAKA_QEMU_BUILD_DIR: ${{ github.workspace }}/release/display60/qemu/build-sanaka
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -111,27 +144,17 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Download build assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          asset_dir="$RUNNER_TEMP/sanaka-build-assets"
-          qemu_asset="sanaka-qemu-${SANAKA_QEMU_MACOS_VERSION}-macos-aarch64.tar.gz"
-          version="$(node -p "require('./package.json').version")"
-          mkdir -p "$asset_dir" "$GITHUB_WORKSPACE/qemu" "$GITHUB_WORKSPACE/video"
-          gh release download "$SANAKA_BUILD_ASSETS_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$qemu_asset" --pattern 'SHA256SUMS.txt' --pattern "$version.mp4" --dir "$asset_dir"
-          expected="$(awk -v file="$qemu_asset" '$2 == file { print $1; exit }' "$asset_dir/SHA256SUMS.txt")"
-          test -n "$expected"
-          actual="$(shasum -a 256 "$asset_dir/$qemu_asset" | awk '{ print $1 }')"
-          test "$actual" = "$expected"
-          tar -xzf "$asset_dir/$qemu_asset" -C "$GITHUB_WORKSPACE/qemu"
-          cp "$asset_dir/$version.mp4" "$GITHUB_WORKSPACE/video/$version.mp4"
-
       - name: Install dependencies
         run: npm ci
 
-      - name: Install DMG tool
-        run: brew install create-dmg
+      - name: Build macOS QEMU with Sanaka VNC
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install create-dmg ninja glib pixman libslirp dtc pkgconf jpeg-turbo libpng
+          source scripts/lib/qemu-source.sh
+          sanaka_qemu_source "$GITHUB_WORKSPACE/release/display60/qemu"
+          bash scripts/build-qemu-sanaka-macos.sh "$GITHUB_WORKSPACE/release/display60/qemu"
 
       - name: Build DMG
         run: bash ./scripts/quick-build-macos-app.sh "$SANAKA_QEMU_BUILD_DIR"
@@ -143,7 +166,8 @@ jobs:
           qemu_path="$GITHUB_WORKSPACE/release/mac-arm64/Sanaka.app/Contents/Resources/qemu/bin/qemu-system-x86_64"
           test -x "$qemu_path"
           qemu_version="$("$qemu_path" --version)"
-          grep -F "version $SANAKA_QEMU_MACOS_VERSION" <<< "$qemu_version"
+          grep -F "version $SANAKA_QEMU_DISPLAY_VERSION" <<< "$qemu_version"
+          python3 scripts/test-qemu-display.py --qemu "$qemu_path"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -176,16 +200,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Download welcome video
-        shell: bash
-        run: |
-          set -euo pipefail
-          asset_dir="$RUNNER_TEMP/sanaka-build-assets"
-          version="$(node -p "require('./package.json').version")"
-          mkdir -p "$asset_dir" "$GITHUB_WORKSPACE/video"
-          gh release download "$SANAKA_BUILD_ASSETS_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$version.mp4" --dir "$asset_dir"
-          cp "$asset_dir/$version.mp4" "$GITHUB_WORKSPACE/video/$version.mp4"
 
       - name: Install dependencies
         run: npm ci
@@ -221,12 +235,10 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Add welcome video and checksums
+      - name: Generate checksums
         shell: bash
         run: |
           set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          gh release download "$SANAKA_BUILD_ASSETS_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$version.mp4" --dir release-artifacts
           cd release-artifacts
           sha256sum -- * > SHA256SUMS.txt
 

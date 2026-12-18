@@ -1,0 +1,28 @@
+.boot-help {
+  display:flex; flex:none; gap:9px; align-items:center; box-sizing:border-box; min-height:48px;
+  padding:4px 14px; background:#302736; color:#f9efff; font-size:.86rem; line-height:1.35;
+  border-bottom:1px solid #ffffff12; z-index:3;
+}
+.boot-help svg { flex:none; color:#ffcf85; }
+.boot-help button {
+  flex:none; margin-left:auto; min-height:38px; font:inherit; font-weight:600; padding:5px 14px;
+  background:#524064; color:#f4e4ff; border:0; border-radius:24px; cursor:pointer;
+}
+.boot-help button:hover { background:#684e7e; }
+.boot-solution.bios-confirm { width:min(490px,calc(100vw - 28px)); overflow:auto; overscroll-behavior:contain; }
+.boot-solution section { border-block-start:1px solid var(--line); padding:14px 0; }
+.boot-solution section h3 { margin:0; font-size:.96rem; color:var(--primary-text); }
+.boot-solution.bios-confirm section p { font-size:.88rem; margin:5px 0 0; }
+.boot-solution.bios-confirm > p { font-size:.9rem; margin:12px 0 17px; }
+.console-viewport:has(> .boot-help) { display:flex; flex-direction:column; }
+.console-viewport:has(> .boot-help) > :not(.boot-help) { flex:1; min-height:0; }
+.android-console > .boot-help { position:fixed; top:var(--top); inset-inline:0; height:50px; }
+.android-console:has(> .boot-help) .console-viewport { top:calc(var(--top) + 50px); }
+@media (max-width:480px) {
+  .boot-help { padding:3px 10px; gap:6px; font-size:.8rem; }
+  .boot-help button { padding-inline:11px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-reduced-motion=true]) .boot-help { animation:boot-slide .28s cubic-bezier(.2,0,0,1) both; }
+}
+@keyframes boot-slide { from { opacity:0; transform:translateY(-100%); } to { opacity:1; transform:none; } }

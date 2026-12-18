@@ -376,7 +376,7 @@ export function AppHeaderWeb({ onLogoClick }: AppHeaderWebProps) {
                     }
                     navigate(item.source === 'draft' ? '/machines/new' : '/');
                   }}
-                  onContextMenu={(e) => !item.missing && handleContextMenu(e, item)}
+                  onContextMenu={(e) => !window.SanakaNative && !item.missing && handleContextMenu(e, item)}
                 >
                   <span className={`workspace-sidebar__icon workspace-sidebar__icon--machine${item.missing ? ' workspace-sidebar__icon--missing' : ''}`}>
                     <SidebarIcon name="machine" />

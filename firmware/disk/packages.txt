@@ -1,0 +1,70 @@
+Alpine Linux v3.21 x86_64 · https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.21-stable/main
+fuse3 3.16.2-r1 GPL-2.0-only AND LGPL-2.1-only https://github.com/libfuse/libfuse
+SHA256 811dfe6d99ce5646d274b4557fb7a4a8ff566942c1a6713e27d7da123d8c5323
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/e32325257af4456ef2166b64d73807b3420b39b1/main/fuse3
+fuse3-libs 3.16.2-r1 GPL-2.0-only AND LGPL-2.1-only https://github.com/libfuse/libfuse
+SHA256 9736cae9516dc2d6d951723cce3bea901bcb847b07f1a51db80061100050ec15
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/e32325257af4456ef2166b64d73807b3420b39b1/main/fuse3
+musl 1.2.5-r12 MIT https://musl.libc.org/
+SHA256 abfcfe822d37bb6fa621d7d682e26eba95152c642dc5619b768b4e4a9789133e
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/5245849e14d213abe18d589b4b80d65793327940/main/musl
+fuse-common 3.16.2-r1 GPL-2.0-only AND LGPL-2.1-only https://github.com/libfuse/libfuse
+SHA256 a00721d478c7ae78dd46946b1e73b4e5798f136f7e7c2d330b392025e71eff86
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/e32325257af4456ef2166b64d73807b3420b39b1/main/fuse3
+e2fsprogs-extra 1.47.1-r1 GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT https://e2fsprogs.sourceforge.net/
+SHA256 7927e944dcf7b4d3bede7a3fde42fbaa38c3bf5d6c68c4460ded9bd40f7789db
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/bc764c67f360d619df5289b5a96d4a3c186f55d3/main/e2fsprogs
+libuuid 2.40.4-r1 BSD-3-Clause https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 67dd6b9a714841008389bfa5cb4e42fd0539cd873eaf904481babee49eb11454
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+e2fsprogs-libs 1.47.1-r1 GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT https://e2fsprogs.sourceforge.net/
+SHA256 728d6d3c4d2f3a8d4384f64b00811f47c2ad1760f52b9e1ac82f88216c8fcbb3
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/bc764c67f360d619df5289b5a96d4a3c186f55d3/main/e2fsprogs
+libcom_err 1.47.1-r1 GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT https://e2fsprogs.sourceforge.net/
+SHA256 71bd3a0c8590da126ac8372e0f2dd78007bc1f6471580e4d632cf2fa960dabeb
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/bc764c67f360d619df5289b5a96d4a3c186f55d3/main/e2fsprogs
+libblkid 2.40.4-r1 LGPL-2.1-or-later https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 74dbd807a8e2a7e88bbdbd0a30329c467e7d6512c03644e373ef12d14d28e817
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+libeconf 0.6.3-r0 MIT https://github.com/openSUSE/libeconf
+SHA256 9bcd1c0d8fafa5532a0fe3c76a24dbbe06ef05d2f2c106c55074552251b446f0
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/1e0aa723fba50417893fe5f6cf72f76d044b8192/main/libeconf
+e2fsprogs 1.47.1-r1 GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT https://e2fsprogs.sourceforge.net/
+SHA256 f778a891aa832f40cf3be200b8ac346540c87fb90063e843f0d74044cff0b9c5
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/bc764c67f360d619df5289b5a96d4a3c186f55d3/main/e2fsprogs
+ntfs-3g-progs 2026.2.25-r0 GPL-2.0-only https://www.tuxera.com/company/open-source/
+SHA256 c49a6f5305bc18a968bd3f223369c5d218914c0600f14d545dfa4764b18d44c6
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/4f55a4f23a5d80bab315aed6a17e914a064699e0/main/ntfs-3g
+ntfs-3g-libs 2026.2.25-r0 GPL-2.0-only https://www.tuxera.com/company/open-source/
+SHA256 983e6fdf44a42da578ee719aaf1afce0b19cb3073b80c7830dbb030158de70ec
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/4f55a4f23a5d80bab315aed6a17e914a064699e0/main/ntfs-3g
+ntfs-3g 2026.2.25-r0 GPL-2.0-only https://www.tuxera.com/company/open-source/
+SHA256 a785b8d3011f68c6d685bc94de79edf54c8487522d223d7a02468f82520f76be
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/4f55a4f23a5d80bab315aed6a17e914a064699e0/main/ntfs-3g
+dosfstools 4.2-r2 GPL-3.0-or-later https://github.com/dosfstools/dosfstools
+SHA256 2479c77b15e4393d17a129fe33677e7e217dd77339fa96e9a968015e037dd79e
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/9024026ee6838388f8b87e52a17495786ed85d4e/main/dosfstools
+blkid 2.40.4-r1 LGPL-1.0-only https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 61adea9884109b9eb710ab3431ce3cc10ea272e2bd01ccee8fb7b4f1c47f9a70
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+sfdisk 2.40.4-r1 GPL-1.0-or-later https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 5824a64980a2524f126188562a72197df730dfdb583fe3b2b87e3a40dac19208
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+libsmartcols 2.40.4-r1 LGPL-2.1-or-later https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 985aa9d49b9b64c50ad3ff396690a79f851c919c4f95dd6a5e878bc2d6249ba4
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+libncursesw 6.5_p20241006-r3 X11 https://invisible-island.net/ncurses/
+SHA256 3919cf673e841d91865213799ccfd5f77a48f5f9f5402723167470295ee32a49
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/2cf24c798675a7f7deb2603c350d4adc7b59c8bb/main/ncurses
+ncurses-terminfo-base 6.5_p20241006-r3 X11 https://invisible-island.net/ncurses/
+SHA256 46402464710d165a8fed4b843b3a20d9950e1e9a20923c3869241014bf6b2f51
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/2cf24c798675a7f7deb2603c350d4adc7b59c8bb/main/ncurses
+libfdisk 2.40.4-r1 LGPL-2.1-or-later https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+SHA256 1fc90183036cebfae712b86da274ec42f553463870383939c555b268670f3baf
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/67123673d9594a0de26838c585ce77ac2e75e7de/main/util-linux
+busybox 1.37.0-r15 GPL-2.0-only https://busybox.net/
+SHA256 67e1e173513bb4d066b8961c3c3c445822567a744d5ed3b3a2c1eb384077cd5c
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/d1223d17de732dfaa0df73a31ae56537ccc42f2d/main/busybox
+linux-virt 6.12.120-r0 GPL-2.0-only https://www.kernel.org
+SHA256 9b7196c3b70bde14650e816913cbcf033c83694ec11882a597ff78daed8ef9ed
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/9fe55c54fec4763c910734dfc05180bcde9a740c/main/linux-lts

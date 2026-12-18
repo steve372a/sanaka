@@ -9,6 +9,8 @@ config-temp/
 api-key-deepseek.txt
 xiaomi-api-key.txt
 *.log
+__pycache__/
+*.pyc
 
 # Local build artifacts
 build/icon.icns
@@ -21,6 +23,7 @@ qemu/win/
 .vscode/
 
 # Temporary archives and screenshots
+/codex图片/
 docs/assets/archive/
 
 # Local experiments / unrelated assets
@@ -30,3 +33,8 @@ release-upload/
 
 # Welcome videos are release assets, not repository source files
 video/*.mp4
+
+!sanaka-tools/dist/
+sanaka-tools/dist/*
+!sanaka-tools/dist/sanaka_files.exe
+!sanaka-tools/dist/SanakaTools.exe

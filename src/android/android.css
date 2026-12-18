@@ -1,0 +1,218 @@
+body.platform-android { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+.platform-android .app-dragbar, .platform-android .home-empty-state__content .button:not(.button--primary),
+.platform-android .sidebar-theme-divider, .platform-android .sidebar-theme-divider ~ * { display:none; }
+.android-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.android-sheet { max-height:90dvh; overflow:auto; display:flex; gap:12px; flex-direction:column; }
+.android-sheet h2, .android-sheet p { margin:0; }
+/* The native framebuffer is below the React toolbar and its popovers. */
+.android-remote #root { visibility:hidden; }
+.android-remote body > .android-console { position:fixed; inset:0; padding:0; height:100dvh; width:100%; }
+@media (prefers-reduced-motion:no-preference) {
+  .android-remote:not([data-reduced-motion=true]) .console-topbar { animation:remote-bar-in .24s ease-out; }
+}
+@keyframes remote-bar-in { from { opacity:0; translate:0 -10px; } }
+html.android-view, .android-view body, .android-view #root, .android-view .app-shell,
+.android-view .app-shell__window, .android-view .app-shell__content,
+.android-view .android-console, .android-view .console-viewport { background:transparent !important; }
+.android-console { --bar:52px; --target:44px; --keys:52px; --top:var(--bar); }
+.android-console[data-wide=true] { --bar:46px; --keys:46px; }
+.android-console[data-tools=false] { --top:0px; }
+.android-console[data-wide=true][data-folded=true] { --keys:0px; }
+.android-console[data-wide=false][data-folded=true] { --keys:46px; }
+.android-console .console-viewport { position:fixed; inset:var(--top) 0 var(--keys); width:auto; height:auto; margin:0; }
+.android-console .console-topbar { height:var(--bar); padding:0 6px; gap:0; overflow:visible; transition:transform .22s ease, visibility .22s; }
+.android-console[data-tools=false] .console-topbar { transform:translateY(-105%); visibility:hidden; }
+.android-console-handle, .android-keybar {
+  position:fixed; display:flex; align-items:center; color:#f8f0ff; user-select:none; z-index:5;
+}
+.android-console-handle {
+  right:8px; top:50%; transform:translateY(-50%); flex-direction:column;
+  background:#30283de8; border-radius:22px; box-shadow:inset 0 0 0 1px #ffffff1a;
+  animation:android-handle-in .22s ease;
+}
+@keyframes android-handle-in { from { opacity:0; } }
+.android-keybar {
+  inset:auto 0 0; height:52px; gap:5px; padding:0 6px; touch-action:pan-x;
+  background:#1c1724; justify-content:center; transition:transform .22s ease, visibility .22s;
+}
+.android-console[data-wide=true] .android-keybar { height:46px; }
+.android-key-row {
+  display:grid; grid-auto-flow:column; grid-auto-columns:calc((100% + 4px) / var(--slots,5) - 4px);
+  gap:4px; min-width:0; flex:1; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none;
+  scroll-snap-type:x mandatory; transition:opacity .16s,transform .22s ease,visibility .22s;
+}
+.android-keybar button, .android-console-handle button {
+  flex:none; width:44px; height:42px; padding:0; display:grid; place-items:center;
+  background:transparent; color:inherit; border:0; border-radius:14px; font:500 14px system-ui; transition:background .15s;
+}
+.android-key-row button { width:100%; background:#30293b; scroll-snap-align:start; border-radius:11px; }
+.android-keybar > button:first-child { background:#4c3c61; }
+.android-keybar button:is(:active,[aria-pressed=true]), .android-console-handle button:active { background:#d7bcff; color:#342044; }
+.android-console-handle svg, .android-keybar svg {width:21px; height:21px; transition:transform .22s ease;}
+.android-hide-tools svg, .android-console[data-folded=true] .android-keybar > button:last-child svg {transform:rotate(180deg);}
+.android-console[data-folded=true] .android-key-row { flex:none; width:0; opacity:0; visibility:hidden; transform:translateY(100%); }
+.android-console[data-wide=true][data-folded=true] .android-keybar { transform:translateY(105%); visibility:hidden; }
+.android-console[data-wide=false][data-folded=true] .android-keybar {height:46px;}
+.android-console[data-wide=false] .android-keybar > button { transition:transform .22s ease,background .15s; }
+.android-console[data-wide=false][data-folded=true] .android-key-row { flex:1; }
+.android-console[data-wide=false][data-folded=true] .android-keybar > button:first-child {transform:translateX(calc(50vw - 55px));}
+.android-console[data-wide=false][data-folded=true] .android-keybar > button:last-child {transform:translateX(calc(55px - 50vw));}
+@media (prefers-reduced-motion:reduce) {
+  .android-console .console-topbar, .android-console-handle, .android-keybar, .android-keybar * { animation:none; transition:none !important; }
+}
+.android-console .console-topbar__btn { width:var(--target); height:var(--target); flex:none; }
+.android-console .console-topbar__btn svg { width:21px; height:21px; }
+.android-title { display:flex;align-items:center;gap:7px;flex:1;min-width:0;padding:0 6px; }
+.android-title .console-topbar__title { color:#faf4ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:none;min-width:0; }
+.android-title .console-topbar__dot {flex:none;}
+.android-title small {font-size:.7rem;color:#d8c6ec;}
+.android-dismiss {position:fixed;inset:0;z-index:9;}
+.android-console .android-popover { top:calc(100% + 4px);right:8px;min-width:min(190px,90vw);max-height:calc(100dvh - var(--bar) - 12px);overflow-y:auto;background:#2a2335;border-radius:17px;transform-origin:top right; }
+.android-console .android-popover[data-menu=缩放] { left:calc(6px + var(--target));right:auto;min-width:156px;transform-origin:top left; }
+.android-console .android-popover[data-menu=更多] {right:calc(6px + 2 * var(--target));}
+.android-console .android-popover[data-menu=视图设置] {width:min(240px,calc(100vw - 16px));}
+.android-gap-switch {display:flex;align-items:center;padding:3px;width:34px;height:20px;box-sizing:border-box;border-radius:12px;background:#776d83;}
+.android-gap-switch::before {content:'';width:14px;height:14px;border-radius:50%;background:white;}
+[aria-checked=true]>.android-gap-switch {background:#d7bcff;justify-content:flex-end;}
+[aria-checked=true]>.android-gap-switch::before {background:#342044;}
+.android-console .android-popover[data-menu=重启] {right:calc(6px + var(--target));}
+.android-console .android-popover[data-menu=光盘] {right:calc(6px + 2 * var(--target));width:min(230px,calc(100vw - 2 * var(--target) - 18px));}
+.android-console .android-popover[data-menu=光盘] .android-menu-info {white-space:normal;line-height:1.5;max-width:100%;padding-block:10px;}
+.android-popover .console-dropdown__item {min-height:44px;color:#faf4ff;border-radius:11px;justify-content:space-between;}
+.android-popover .console-dropdown__item[aria-checked=true], .android-popover .console-dropdown__item:active {background:#51415f;color:white;}
+.android-popover .console-dropdown__item[data-danger=true] {color:#ffb9bf;}
+.android-menu-info {padding:10px 12px;display:flex;align-items:center;gap:8px;color:#cfc5db;font-size:.76rem;border-bottom:1px solid #ffffff18;}
+.android-menu-info svg {width:16px;height:16px;}
+.android-feedback {position:fixed;z-index:20;bottom:calc(64px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;overflow-wrap:anywhere;background:#40364f;color:white;border-radius:16px;padding:8px 16px;font-size:13px;pointer-events:none;}
+@media (max-width:374px) { .android-console { --target:40px; } .android-title {padding:0 3px;gap:4px;} }
+@media (min-width:600px) { .android-console .console-topbar { gap:4px; } }
+.platform-android progress {width:100%;}
+.platform-android .settings-drawer .section-card__header, .platform-android .page--settings .workspace-header .eyebrow,
+.platform-android .page--settings .workspace-header p {display:none;}
+.platform-android .settings-drawer__body {padding:0;overflow:hidden;}
+.platform-android .settings-drawer .section-card__body, .android-defaults {display:grid;gap:16px;padding:16px;}
+.platform-android .settings-drawer__trigger {padding:13px 16px;}
+.platform-android .settings-drawer--active .settings-drawer__trigger small {color:inherit;opacity:.88;}
+.platform-android .settings-drawer-list {gap:10px;}
+.platform-android .page--settings .workspace-header {margin-bottom:14px;}
+.platform-android .mobile-bottom-nav {grid-template-columns:repeat(4,1fr);}
+.platform-android .mobile-bottom-nav__item {flex:1;}
+.platform-android:has(.disk-image-manager-overlay--open) .mobile-bottom-nav {visibility:hidden;}
+.platform-android #empty-boot {font-size:1.08rem;line-height:1.6;}
+.platform-android #empty-boot + div {justify-content:flex-end;}
+.platform-android .modal-backdrop {z-index:5000;}
+.platform-android .disk-image-manager__local-item[aria-disabled=true] {opacity:.55;}
+.platform-android .template-toolbar { flex-wrap:wrap; gap:10px; }
+.platform-android .template-toolbar .button { min-height:44px; }
+.platform-android .machine-visual__play-btn {color:#352745;}
+.platform-android .android-actions .button {min-height:44px;}
+.platform-android .button.button--primary {color:var(--on-primary, #271535);}
+.platform-android .android-sheet .button:not(.button--ghost,.button--secondary,.button--danger) { background:var(--primary-control); color:#271535; }
+.platform-android .android-sheet input { min-height:44px; padding:10px; width:100%; border-radius:12px; border:1px solid var(--outline); color:inherit; background:var(--surface-container-low); }
+.platform-android .details-config-item__value { overflow-wrap:anywhere; }
+.platform-android :is(.template-card, .details-edit-button, .machine-list-card, .mobile-bottom-nav__item) { transition:background-color .22s, scale .18s ease-out; }
+.platform-android :is(.template-card, .details-edit-button, .machine-list-card, .mobile-bottom-nav__item):active { scale:.96; }
+@media (min-width:761px) and (max-height:520px) {
+  .platform-android .app-sidebar { padding:10px; gap:8px; overflow-y:auto; }
+  .platform-android .workspace-brand { padding-block:4px; }
+  .platform-android .workspace-sidebar__section--machines { min-height:90px; }
+  .platform-android .app-shell--web .app-shell__content { padding:16px 24px 36px; }
+  .platform-android .details-container { padding:0; gap:16px; }
+  .platform-android .details-preview { max-height:49vh; }
+}
+@media (max-width:760px) {
+  .platform-android .app-shell--web .app-shell__content { padding:70px 16px 90px; }
+  .platform-android .details-container { width:100%; padding:0; gap:20px; }
+  .platform-android .details-config-card, .platform-android .template-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  .platform-android .details-config-item { grid-template-columns:26px minmax(0,1fr); padding:11px 9px; gap:7px; min-height:72px; }
+  .platform-android .details-config-item__icon { width:26px; height:26px; border-radius:9px; }
+  .platform-android .details-config-item__icon svg { width:16px; height:16px; }
+  .platform-android .details-config-item__value { font-size:.76rem; white-space:normal; }
+  .platform-android .template-card { min-width:0; padding:12px 10px; }
+  .platform-android .template-card__header { flex-wrap:wrap; gap:6px; }
+  .platform-android .template-card__header strong { font-size:.79rem; }
+  .platform-android .template-card--active>span:not(.template-card__checkbox) { color:inherit; }
+  .platform-android .machine-list { padding:6px 0; }
+  .platform-android .mobile-bottom-nav__item { min-width:0; }
+  .platform-android .builder-toolbar { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px 10px; }
+  .platform-android .builder-toolbar__actions { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .platform-android .builder-toolbar__actions .button { width:100%; padding-inline:8px; min-height:44px; }
+  .platform-android .builder-toolbar__title-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .platform-android .builder-toolbar__title p { display:none; }
+  .platform-android .builder-floating-save { bottom:90px; }
+  .platform-android .disk-item { flex-wrap:wrap; }
+  .platform-android .disk-item__actions { width:100%; flex-wrap:wrap; }
+  .platform-android .disk-item__actions>div:first-child { min-width:0!important; flex:1; }
+  .platform-android .disk-image-manager-overlay { padding:12px; }
+  .platform-android .disk-image-manager { max-height:calc(100dvh - 24px); }
+  .platform-android .disk-image-manager__header { padding:12px 16px; }
+  .platform-android .disk-image-manager__tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:12px 16px; }
+  .platform-android .disk-image-manager__tab { min-height:44px; justify-content:center; padding:8px 4px; gap:6px; }
+  .platform-android .disk-image-manager__tab svg { flex:none; width:17px; height:17px; }
+  .platform-android .disk-image-manager__content { padding:16px; min-height:0; overscroll-behavior:contain; }
+  .platform-android .disk-image-manager__field-row, .platform-android .disk-image-item__info-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .platform-android .disk-image-manager__select-dropdown { position:relative; top:auto; min-width:0; margin-top:4px; }
+  .platform-android .disk-image-item__info { min-width:0; overflow-wrap:anywhere; }
+  .platform-android .disk-image-item__header { gap:8px; padding:12px; }
+  .platform-android .disk-image-manager__action-btn { width:100%; min-height:44px; }
+  .platform-android .disk-image-item__operations { flex-wrap:wrap; }
+  .platform-android .disk-image-manager__local-item { min-width:0; overflow-wrap:anywhere; }
+  .platform-android .qemu-args-list__raw { overflow-wrap:anywhere; }
+}
+@media (max-height:500px) {
+  .platform-android .disk-image-manager-overlay { padding:6px; }
+  .platform-android .disk-image-manager { max-height:calc(100dvh - 12px); overflow-y:auto; }
+  .platform-android .disk-image-manager__content { flex:none; }
+  .platform-android .disk-image-manager__header { padding-block:6px; }
+  .platform-android .disk-image-manager__tabs { padding-block:6px; }
+}
+html:not([data-reduced-motion=true]) .platform-android :is(.page:not(.page--console),.machine-list,.android-sheet) { animation: android-enter .29s cubic-bezier(.2,0,0,1); }
+@keyframes android-enter { from {opacity:0; translate:0 10px;} }
+
+.android-console .android-popover[data-menu=更多] {width:min(252px,calc(100vw - 2 * var(--target) - 19px));}
+.android-popover .android-input {justify-content:flex-start;gap:12px;min-height:48px;}
+.android-input svg {width:20px;height:20px;flex:none;}
+.android-input svg+svg {margin-left:auto;}
+.android-input-label {color:#d9c5ee;padding:12px 12px 6px;font-size:.76rem;font-weight:600;}
+
+body.platform-android .gpu-hint {width:100%;max-width:none;line-height:1.55;}
+.gpu-hint button,.gpu-test footer button:not(.button) {
+  display:block;min-height:48px;border:0;background:none;color:var(--primary-text);font:inherit;font-weight:600;padding:0 10px;border-radius:24px;
+}
+.gpu-hint button {margin:4px 0 0 -10px;}
+.gpu-hint button:active,.gpu-test footer button:not(.button):active {background:var(--primary-soft);}
+.gpu-test {
+  width:min(400px,calc(100vw - 40px));max-height:calc(100dvh - 48px);margin:auto;padding:0;border:none;
+  border-radius:28px;background:var(--surface-container-high);color:var(--text);box-shadow:0 10px 36px #0003;
+}
+.gpu-test[open] {display:flex;flex-direction:column;overflow:hidden;}
+.gpu-test::backdrop {background:rgba(8,5,14,.52);}
+.gpu-test__body {overflow:auto;overscroll-behavior:contain;padding:24px 24px 0;font-size:.875rem;line-height:1.55;}
+.gpu-test header {display:flex;align-items:center;gap:16px;}
+.gpu-test h2 {margin:0 0 4px;font-size:1.25rem;font-weight:550;line-height:1.3;}
+.gpu-test header span,.gpu-test small {font-size:.78rem;color:var(--muted);}
+.gpu-test p {margin:18px 0 4px;}
+.gpu-test__score {flex:none;position:relative;width:72px;height:72px;display:flex;align-items:baseline;justify-content:center;padding-top:14px;box-sizing:border-box;}
+.gpu-test__score strong {font-size:1.65rem;font-weight:550;}
+.gpu-test__score svg {position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);stroke-width:6;fill:none;stroke:var(--primary-soft);}
+.gpu-test__score circle+circle {stroke:var(--primary-text);stroke-linecap:round;}
+.gpu-test ul {list-style:none;margin:16px 0 0;padding:0;}
+.gpu-test li {display:flex;gap:12px;justify-content:space-between;align-items:center;min-height:34px;border-bottom:1px solid var(--line);}
+.gpu-test li:last-child {border:0;}
+.gpu-test li svg {flex:none;width:21px;height:21px;fill:none;stroke:#bd263b;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;}
+.gpu-test li svg[data-ok=true] {stroke:#127345;}
+.gpu-test .gpu-test__note {padding:12px 14px;background:var(--primary-soft);color:var(--text);margin:14px 0 8px;border-radius:16px;}
+.gpu-test progress {width:100%;height:6px;appearance:none;display:block;margin:16px 0 8px;}
+.gpu-test progress::-webkit-progress-bar {background:var(--primary-soft);border-radius:6px;}
+.gpu-test progress::-webkit-progress-value {background:var(--primary-text);border-radius:6px;transition:width .16s ease;}
+.gpu-test footer {display:flex;align-items:center;flex:none;justify-content:flex-end;gap:8px;padding:16px 20px;}
+.gpu-test footer .button {min-height:48px;border-radius:24px;padding:0 20px;}
+@media(prefers-reduced-motion:no-preference) {
+  .gpu-test[open],.gpu-test__body {animation:gpu-enter .2s ease-out;}
+  .gpu-test__score circle+circle {animation:gpu-score .45s ease-out;}
+}
+@keyframes gpu-enter {from {opacity:0;transform:translateY(8px);}}
+@keyframes gpu-score {from {stroke-dasharray:0 100;}}
+
+:root[data-theme=dark] .gpu-test li svg {stroke:#ffb4ab;}
+:root[data-theme=dark] .gpu-test li svg[data-ok=true] {stroke:#82dcaa;}

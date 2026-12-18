@@ -1,0 +1,18 @@
+.sanaka-display { position: absolute; inset: 0; }
+.sanaka-display canvas { display: block; }
+.novnc-viewport--stretch .sanaka-display canvas {
+  width: 100% !important; height: 100% !important; margin: 0 !important;
+}
+/* Let noVNC supply the native cursor and hotspot when it has a visible shape.
+   For framebuffer-only guests keep a location marker until Tools connects. */
+.sanaka-display:where(:not(.sanaka-display--shape, .sanaka-display--tools, .sanaka-display--trackpad)) canvas {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='4' fill='%23101010' stroke='white' stroke-width='1.4'/%3E%3C/svg%3E") 6 6, default !important;
+}
+.sanaka-display--tools canvas { cursor: default !important; }
+.sanaka-display--trackpad canvas { cursor: none !important; }
+.sanaka-pointer { position: absolute; top: 0; left: 0; pointer-events: none; }
+.novnc-viewport .novnc-viewport__cursor.sanaka-pointer--arrow {
+  width: 18px; height: 24px; border: none; border-radius: 0; margin: -1px;
+  box-shadow: none; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24'%3E%3Cpath d='M1 1v18l5-5 4 9 4-2-4-8h7Z' stroke='black' stroke-linejoin='round' stroke-width='1.5' fill='white'/%3E%3C/svg%3E") no-repeat;
+}

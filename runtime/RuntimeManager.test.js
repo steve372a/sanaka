@@ -61,6 +61,27 @@ function createManager(overrides = {}) {
 }
 
 describe('RuntimeManager', () => {
+  it('allows VMVGA guests a full minute to shut down under TCG', async () => {
+    vi.useFakeTimers();
+    try {
+      const { manager, registryState } = createManager();
+      const kill = vi.fn();
+      const systemPowerdown = vi.fn();
+      registryState.set('win7', {
+        machineId: 'win7', machine: { display: { gpu: 'vmvga' } },
+        process: { kill, exitCode: null }, qmpClient: { systemPowerdown }
+      });
+      await manager.stopMachine('win7');
+      expect(systemPowerdown).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(59999);
+      expect(kill).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(kill).toHaveBeenCalledWith('SIGTERM');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('prefers raw stderr when building the startup failure message', () => {
     expect(
       pickPreferredStartupError({
@@ -182,6 +203,7 @@ qemu_args = ""
     expect(result).toEqual([
       {
         machineId: 'vm-1',
+        biosMenu: false,
         bundlePath: '/tmp/VM.saka',
         configPath: '/tmp/VM.saka/machine.svm',
         pid: 1234,
@@ -521,6 +543,56 @@ arch = "x86_64"
     readFileMock.mockRestore();
   });
 
+  it('only offers complete snapshots, verifies the operation and checks the running machine layout', async () => {
+    const { manager, registryState } = createManager();
+    const drives = [[], []];
+    const qmpClient = {
+      queryBlock: async () => drives.map(snapshots => ({ inserted: { drv: 'qcow2', ro: false, image: { snapshots } } })),
+      queryStatus: async () => ({running: true}),
+      humanMonitorCommand: vi.fn(async command => {
+        const [action, name] = command.split(' ');
+        if (action === 'savevm') drives.forEach((list, i) => list.push({name, 'vm-state-size': i ? 0 : 1024, 'date-sec': 123}));
+        if (action === 'delvm') drives.forEach(list => list.pop());
+        return '';
+      })
+    };
+    const record = { status: 'running', qmpClient, snapshotKey: 'a' };
+    registryState.set('vm', record);
+    const run = (operation, tag) => manager.snapshot({machineId:'vm', operation, tag});
+    const saving = run('save');
+    expect(await run('save')).toEqual({ok:false,error:'busy'});
+    expect((await manager.resetMachine('vm')).ok).toBe(false);
+    const { items: [item] } = await saving;
+    expect(item).toMatchObject({ time: 123000, compatible:true });
+    expect((await run('load', item.tag)).ok).toBe(true);
+    record.snapshotKey = 'b';
+    expect((await run('list')).items[0].compatible).toBe(false);
+    expect((await run('load', item.tag)).error).toBe('changed');
+    expect((await run('delete', 'unknown')).ok).toBe(false);
+    expect(qmpClient.humanMonitorCommand).toHaveBeenCalledTimes(2);
+    const second = drives[1].pop();
+    expect((await run('list')).items).toEqual([]);
+    drives[1].push(second);
+    expect(await run('delete', item.tag)).toEqual({ok:true,items:[]});
+    qmpClient.humanMonitorCommand.mockResolvedValueOnce('No space left on device');
+    expect((await run('save')).error).toBe('space');
+    qmpClient.humanMonitorCommand.mockResolvedValueOnce('');
+    expect((await run('save')).ok).toBe(false);
+  });
+
+  it('does not save on temporary, raw, missing or read-only disks', async () => {
+    const { manager, registryState } = createManager();
+    const command = vi.fn();
+    for (const [temporaryDisks, disks] of [[true, ['qcow2']], [false, []], [false,['qcow2','raw']]]) {
+      registryState.set('vm', { status: 'running', temporaryDisks, qmpClient: {
+        queryBlock: async () => [{ inserted: {ro:true,drv:'qcow2'} }, ...disks.map(drv => ({inserted:{drv,ro:false}}))],
+        humanMonitorCommand: command
+      }});
+      expect(await manager.snapshot({machineId:'vm',operation:'save'})).toEqual({ok:false,error:'disk'});
+    }
+    expect(command).not.toHaveBeenCalled();
+  });
+
   it('resets a running machine through QMP and emits resetting state', async () => {
     const { manager, registryState } = createManager();
     const systemReset = vi.fn(async () => undefined);
@@ -686,7 +758,7 @@ arch = "x86_64"
   it('mounts the bundled testnet iso from the app root when available', async () => {
     const { manager } = createManager();
     const accessSpy = vi.spyOn(fsPromises, 'access').mockImplementation(async (targetPath) => {
-      if (String(targetPath) === '/tmp/sanaka-app/iso/testnet.iso') {
+      if (String(targetPath) === path.join('/tmp/sanaka-app', 'iso', 'testnet.iso')) {
         return undefined;
       }
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -696,7 +768,7 @@ arch = "x86_64"
     const result = await manager.mountBundledTestNetIso('vm-testnet');
 
     expect(result.ok).toBe(true);
-    expect(changeMediaSpy).toHaveBeenCalledWith('vm-testnet', '/tmp/sanaka-app/iso/testnet.iso', 'cdrom');
+    expect(changeMediaSpy).toHaveBeenCalledWith('vm-testnet', path.join('/tmp/sanaka-app', 'iso', 'testnet.iso'), 'cdrom');
 
     accessSpy.mockRestore();
   });
@@ -718,7 +790,7 @@ arch = "x86_64"
   it('mounts the bundled Linux Sanaka tools iso from the app root when available', async () => {
     const { manager } = createManager();
     const accessSpy = vi.spyOn(fsPromises, 'access').mockImplementation(async (targetPath) => {
-      if (String(targetPath) === '/tmp/sanaka-app/iso/sanaka-tools-linux.iso') {
+      if (String(targetPath) === path.join('/tmp/sanaka-app', 'iso', 'sanaka-tools-linux.iso')) {
         return undefined;
       }
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -728,7 +800,7 @@ arch = "x86_64"
     const result = await manager.mountSanakaToolsLinuxIso('vm-tools-linux');
 
     expect(result.ok).toBe(true);
-    expect(changeMediaSpy).toHaveBeenCalledWith('vm-tools-linux', '/tmp/sanaka-app/iso/sanaka-tools-linux.iso', 'cdrom');
+    expect(changeMediaSpy).toHaveBeenCalledWith('vm-tools-linux', path.join('/tmp/sanaka-app', 'iso', 'sanaka-tools-linux.iso'), 'cdrom');
 
     accessSpy.mockRestore();
   });

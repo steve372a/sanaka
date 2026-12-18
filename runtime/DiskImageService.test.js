@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
 import { DiskImageService, formatSizeArgument, normalizeImageFormat, supportsCompression } from './DiskImageService';
 
 describe('DiskImageService helpers', () => {
@@ -28,6 +29,7 @@ describe('DiskImageService', () => {
   beforeEach(() => {
     execFileImpl = vi.fn();
     fsImpl = {
+      open: vi.fn(async () => ({ close: vi.fn() })),
       stat: vi.fn(),
       mkdir: vi.fn(async () => undefined),
       mkdtemp: vi.fn(async () => '/tmp/sanaka-reclaim-123'),
@@ -64,9 +66,9 @@ describe('DiskImageService', () => {
 
     const result = await service.getInfo('/images/disk.qcow2');
 
-    expect(execFileImpl).toHaveBeenCalledWith('/usr/bin/qemu-img', ['info', '--output=json', '/images/disk.qcow2']);
+    expect(execFileImpl).toHaveBeenCalledWith('/usr/bin/qemu-img', ['info', '--output=json', path.resolve('/images/disk.qcow2')]);
     expect(result).toEqual({
-      path: '/images/disk.qcow2',
+      path: path.resolve('/images/disk.qcow2'),
       format: 'qcow2',
       virtualSize: 21474836480,
       actualSize: 5368709120,
@@ -96,11 +98,11 @@ describe('DiskImageService', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(result.path).toBe('/images/new-disk.qcow2');
+    expect(result.path).toBe(path.resolve('/images/new-disk.qcow2'));
     expect(execFileImpl).toHaveBeenNthCalledWith(
       1,
       '/usr/bin/qemu-img',
-      ['create', '-f', 'qcow2', '/images/new-disk.qcow2', '20G']
+      ['create', '-f', 'qcow2', path.resolve('/images/new-disk.qcow2'), '20G']
     );
   });
 
@@ -141,7 +143,7 @@ describe('DiskImageService', () => {
     expect(execFileImpl).toHaveBeenNthCalledWith(
       1,
       '/usr/bin/qemu-img',
-      ['resize', '/images/disk.qcow2', '30G']
+      ['resize', path.resolve('/images/disk.qcow2'), '30G']
     );
   });
 
@@ -183,7 +185,7 @@ describe('DiskImageService', () => {
 
     expect(result.ok).toBe(true);
     expect(result.reclaimedBytes).toBe(209715200);
-    expect(fsImpl.rename).toHaveBeenCalledWith('/images/disk.qcow2', '/images/disk.qcow2.sanaka-backup');
-    expect(fsImpl.rename).toHaveBeenCalledWith('/tmp/sanaka-reclaim-123/disk.qcow2', '/images/disk.qcow2');
+    expect(fsImpl.rename).toHaveBeenCalledWith(path.resolve('/images/disk.qcow2'), path.resolve('/images/disk.qcow2.sanaka-backup'));
+    expect(fsImpl.rename).toHaveBeenCalledWith(path.join('/tmp/sanaka-reclaim-123','disk.qcow2'), path.resolve('/images/disk.qcow2'));
   });
 });

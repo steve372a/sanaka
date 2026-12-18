@@ -18,10 +18,10 @@ function guestFamily(guestArch: string) {
 }
 
 function hostFamily(hostArch: string) {
-  if (hostArch === 'x64' || hostArch === 'ia32') {
+  if (hostArch === 'x64' || hostArch === 'ia32' || hostArch === 'x86_64' || hostArch === 'x86') {
     return 'x86';
   }
-  if (hostArch === 'arm64' || hostArch === 'arm') {
+  if (hostArch === 'arm64' || hostArch === 'arm' || hostArch === 'arm64-v8a') {
     return 'arm';
   }
   return hostArch;
@@ -220,7 +220,7 @@ export function machineToTemplate(machine: SakaMachine): SakaTemplate {
     template: machine.template,
     system: machine.system,
     media: machine.media,
-    network: machine.network,
+    network: { enabled: machine.network.enabled, mode: machine.network.mode, card: machine.network.card },
     sharing: machine.sharing,
     integration: machine.integration,
     display: machine.display,

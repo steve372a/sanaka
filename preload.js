@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function on(channel, handler) {
   if (typeof handler !== 'function') {
@@ -9,6 +9,19 @@ function on(channel, handler) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+contextBridge.exposeInMainWorld('sanakaLink', {
+  call: request => ipcRenderer.invoke('sanaka:link',request),
+  paths: files=>files.map(f=>webUtils.getPathForFile(f)).filter(Boolean),
+  windows:process.platform==='win32',
+  caption:action=>ipcRenderer.send('window:caption',action),
+  onMaximized:cb=>{
+    const unsubscribe = on('window:maximized',cb);
+    ipcRenderer.send('window:caption','state');
+    return unsubscribe;
+  },
+  files: cb=>on('sanaka:files',cb),
+  subscribe: cb => on('sanaka:stream',cb)
+});
 contextBridge.exposeInMainWorld('electronAPI', {
   files: {
     openMachineBundle: () => ipcRenderer.invoke('files:open-machine-bundle'),
@@ -32,6 +45,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pickFirmwareVars: () => ipcRenderer.invoke('dialogs:pick-firmware-vars')
   },
   disks: {
+    draftFolder: (id) => ipcRenderer.invoke('disks:draft-folder', id),
+    workspace: (request) => ipcRenderer.invoke('disks:workspace', request),
+    closeWorkspace: () => ipcRenderer.invoke('disks:close-workspace'),
+    onDiskProgress: handler => on('disks:progress',handler),
     getInfo: (imagePath) => ipcRenderer.invoke('disks:get-info', imagePath),
     create: (request) => ipcRenderer.invoke('disks:create', request),
     prepareManaged: (request) => ipcRenderer.invoke('disks:prepare-managed', request),
@@ -51,6 +68,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     reorder: (paths) => ipcRenderer.invoke('recents:reorder', paths)
   },
   runtime: {
+    sealVnc: (id, config, password) => ipcRenderer.invoke('runtime:seal-vnc', id, config, password),
     detectQemu: () => ipcRenderer.invoke('runtime:detect-qemu'),
     scanQemuDirectories: () => ipcRenderer.invoke('runtime:scan-qemu-directories'),
     cancelQemuDirectoryScan: () => ipcRenderer.invoke('runtime:cancel-qemu-directory-scan'),
@@ -67,6 +85,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     stopMachine: (machineId) => ipcRenderer.invoke('runtime:stop-machine', machineId),
     forceStopMachine: (machineId) => ipcRenderer.invoke('runtime:force-stop-machine', machineId),
     resetMachine: (payload) => ipcRenderer.invoke('runtime:reset-machine', payload),
+    snapshot: (payload) => ipcRenderer.invoke('runtime:snapshot', payload),
     changeMedia: (payload) => ipcRenderer.invoke('runtime:change-media', payload),
     mountBundledTestNetIso: (machineId) => ipcRenderer.invoke('runtime:mount-bundled-testnet-iso', machineId),
     mountSanakaToolsIso: (machineId) => ipcRenderer.invoke('runtime:mount-sanaka-tools-iso', machineId),

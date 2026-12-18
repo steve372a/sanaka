@@ -2,14 +2,18 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { AppSettings, TemplateCatalogEntry } from '../domain/schemas';
 import { SectionCard } from '../components/Field';
+import { CoreAllocation } from '../android/CoreAllocation';
 import { MaterialSelect, MaterialSelectField } from '../components/MaterialSelect';
 import { AccentColorPicker } from '../components/AccentColorPicker';
 import { AccentColorCustomDialog } from '../components/AccentColorCustomDialog';
+import { WelcomeDialog } from '../components/WelcomeDialog';
 import { QemuExternalDirDialog } from '../components/QemuExternalDirDialog';
 import { TemplateIcon } from '../components/TemplateIcon';
 import { useAppStore } from '../store/AppStore';
 import { useT } from '../hooks/useT';
 import { isWebMode as isSanakaWebMode, showWebModificationNotice } from '../lib/webMode';
+import { AndroidTrash, AndroidDefaults } from '../android/Controls';
+import { notice } from '../android/platform';
 import type { UpdateDownloadProgress } from '../types/electron';
 
 // Settings Icons
@@ -219,6 +223,7 @@ export function SettingsPage() {
   const initialTab = params.get('tab');
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(tabs.includes(initialTab as (typeof tabs)[number]) ? (initialTab as (typeof tabs)[number]) : 'general');
   const [checking, setChecking] = useState(false);
+  const [showTour, setShowTour] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [forceUpdateDownload, setForceUpdateDownload] = useState(false);
   const [updateDownloadProgress, setUpdateDownloadProgress] = useState<UpdateDownloadProgress | null>(null);
@@ -317,6 +322,10 @@ export function SettingsPage() {
   };
 
   const handleToggleTemplate = (key: string, enabled: boolean) => {
+    if (window.SanakaNative && !enabled && !orderedTemplates.some(item => item.key !== key && item.enabled)) {
+      notice('请至少保留一个可用模板');
+      return;
+    }
     void updateTemplateCatalog((catalog) =>
       catalog.map((item) => (item.key === key ? { ...item, enabled } : item))
     );
@@ -376,15 +385,21 @@ export function SettingsPage() {
       </div>
 
       <div className="settings-drawer-list">
-        {tabs.map((tab) => {
+        {tabs.filter(tab => !window.SanakaNative || ['general','runtime','displayAudio','templates'].includes(tab)).map((tab) => {
           const active = activeTab === tab;
+          const mobile = window.SanakaNative && ({
+            general: ['通用', '语言、主题、动画和核心分配'],
+            runtime: ['新建虚拟机', '默认核心数、内存、加速和启动顺序'],
+            displayAudio: ['控制台', '默认缩放和屏幕常亮'],
+            templates: ['系统模板', '导入、启用或调整创建页的模板顺序']
+          } as Record<string, string[]>)[tab];
           const openSection = () => {
             setActiveTab(tab);
-            setParams({ tab });
+            setParams({ tab }, { replace: !!window.SanakaNative });
           };
 
           return (
-            <SettingsDrawerSection key={tab} active={active} title={t(`settings.tabs.${tab}`)} description={t(`settings.${tab === 'displayAudio' ? 'displayAudio' : tab}Description`)} onOpen={openSection}>
+            <SettingsDrawerSection key={tab} active={active} title={mobile?.[0] ?? t(`settings.tabs.${tab}`)} description={mobile?.[1] ?? t(`settings.${tab === 'displayAudio' ? 'displayAudio' : tab}Description`)} onOpen={openSection}>
               {tab === 'general' ? (
                 <SectionCard title={t('settings.tabs.general')} description={t('settings.generalDescription')} icon={<GlobeIcon />}>
               <MaterialSelectField label={t('settings.language')} value={settings.language} options={languageOptions} onChange={(nextValue) => void patchSettings({ language: nextValue })} />
@@ -434,6 +449,12 @@ export function SettingsPage() {
                   <span className="settings-motion-option__toggle" aria-hidden="true"><span className="settings-motion-option__thumb" /></span>
                 </label>
               </div>
+              {mobile && active && <CoreAllocation />}
+              <button type="button" className="button button--secondary" onClick={() => setShowTour(true)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4v16l14-8z" /></svg>
+                {t('app.welcome.tour.replay')}
+              </button>
+              <WelcomeDialog open={showTour} onClose={() => setShowTour(false)} />
               <AccentColorCustomDialog
                 open={accentColorDialogOpen}
                 value={settings.accentColor}
@@ -484,7 +505,8 @@ export function SettingsPage() {
                 </SectionCard>
               ) : null}
 
-              {tab === 'runtime' ? (
+              {mobile && (tab === 'runtime' || tab === 'displayAudio') && <AndroidDefaults section={tab} />}
+              {!mobile && tab === 'runtime' ? (
                 <SectionCard title={t('settings.tabs.runtime')} description={t('settings.runtimeDescription')} icon={<CpuIcon />}>
               <div className="field-grid field-grid--two">
                 <div className="field">
@@ -530,7 +552,7 @@ export function SettingsPage() {
                 </SectionCard>
               ) : null}
 
-              {tab === 'displayAudio' ? (
+              {!mobile && tab === 'displayAudio' ? (
                 <SectionCard title={t('settings.tabs.displayAudio')} description={t('settings.displayAudioDescription')} icon={<MonitorIcon />}>
                   <div className="display-grid">
                     <div className="display-card display-card--active">
@@ -671,12 +693,13 @@ export function SettingsPage() {
           );
         })}
       </div>
-      <QemuExternalDirDialog
+      {window.SanakaNative && <AndroidTrash />}
+      {!window.SanakaNative && <QemuExternalDirDialog
         open={qemuExternalDirDialogOpen}
         initialPath={settings.qemu.externalDir}
         onApply={(externalDir) => void handleApplyQemuExternalDir(externalDir)}
         onClose={() => setQemuExternalDirDialogOpen(false)}
-      />
+      />}
     </div>
   );
 }

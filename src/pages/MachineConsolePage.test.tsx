@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { createMachineFromTemplate } from '../domain/templates';
@@ -164,12 +164,13 @@ describe('MachineConsolePage', () => {
     });
   });
 
-  it('uses runtime state matched by bundle path when the route machine id is stale', async () => {
+  it('confirms a hard boot-menu reset against the running machine even when the route id is stale', async () => {
     const machine = createMachineFromTemplate('win11');
     machine.id = 'machine-actual';
     machine.title = 'Windows Dev Box';
     const runtimeState: RuntimeMachineState = {
       machineId: 'machine-runtime',
+      biosMenu: true,
       bundlePath: machinePath,
       configPath: `${machinePath}/machine.svm`,
       pid: 1234,
@@ -306,5 +307,21 @@ describe('MachineConsolePage', () => {
       expect(screen.getByText('运行中')).toBeInTheDocument();
     });
     expect(screen.getByTestId('novnc-viewport')).toBeInTheDocument();
+    const openMenu = () => {
+      fireEvent.click(screen.getByRole('button', { name: '更多' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '进入 BIOS 菜单' }));
+    };
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /F2/ }));
+    expect(await screen.findByText(/强制重启/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('取消'));
+    await waitFor(() => expect(screen.queryByText(/强制重启/)).toBeNull());
+    expect(window.electronAPI.runtime.resetMachine).not.toHaveBeenCalled();
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /F12/ }));
+    fireEvent.click(await screen.findByText('继续'));
+    expect(window.electronAPI.runtime.resetMachine).toHaveBeenCalledExactlyOnceWith({
+      machineId: 'machine-runtime', mode: 'hard', bootMenu: 'f12'
+    });
   });
 });

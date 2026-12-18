@@ -1,0 +1,52 @@
+--- a/block/file-posix.c
++++ b/block/file-posix.c
+@@ -153,6 +153,8 @@
+     int fd;
+     int64_t boot_until;
+     uint64_t boot_end;
++    int64_t sn_retry_after[2];
++    bool sn_local_io;
+     unsigned boot_hints;
+     bool use_lock;
+     int type;
+@@ -831,6 +833,8 @@
+ 
+     bs->supported_zero_flags = BDRV_REQ_MAY_UNMAP | BDRV_REQ_NO_FALLBACK;
+     if (S_ISREG(st.st_mode)) {
++        s->sn_local_io = s->type == FTYPE_FILE &&
++            g_strcmp0(g_getenv("SANAKA_LOCAL_IO"), "0") != 0;
+         if (st.st_size >= 8 * MiB && !s->needs_alignment) {
+             s->boot_until = g_get_monotonic_time() + 90 * G_USEC_PER_SEC;
+         }
+@@ -2626,7 +2630,30 @@
+     };
+ 
+     assert(qiov->size == bytes);
+-    ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
++    /* Short, buffered Android file requests often complete faster than a
++     * worker wakeup. Keep the normal file handler (including EINTR, EOF and
++     * short I/O), all block-layer ordering, and the FUA path below. Never
++     * retry an operation after a partial write. Back off independently per
++     * direction if the filesystem starts blocking the event loop. */
++    bool writing = type == QEMU_AIO_WRITE;
++    if (s->sn_local_io && !s->needs_alignment &&
++        !(s->open_flags & (O_DIRECT | O_SYNC | O_DSYNC)) &&
++        (writing || type == QEMU_AIO_READ) && bytes &&
++        bytes <= (writing ? 64 : 128) * KiB && qiov->niov <= 32 &&
++        !(flags & BDRV_REQ_FUA)) {
++        int64_t start = g_get_monotonic_time();
++        if (start >= qatomic_read(&s->sn_retry_after[writing])) {
++            ret = handle_aiocb_rw(&acb);
++            int64_t end = g_get_monotonic_time();
++            if (end - start > 1500 || ret < 0) {
++                qatomic_set(&s->sn_retry_after[writing], end + 100000);
++            }
++        } else {
++            ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
++        }
++    } else {
++        ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
++    }
+     if (ret == 0 && (flags & BDRV_REQ_FUA)) {
+         /* TODO Use pwritev2() instead if it's available */
+         ret = bdrv_co_flush(bs);

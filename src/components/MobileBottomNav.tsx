@@ -66,8 +66,8 @@ export function MobileBottomNav() {
   const { openAboutDialog } = useAppStore();
   const t = useT();
 
-  const isHome = location.pathname === '/';
-  const isMachines = location.pathname.startsWith('/machines') && !location.pathname.includes('/new');
+  const isMachines = location.pathname.startsWith('/machines/') && location.pathname !== '/machines/new';
+  const isHome = location.pathname === '/' || (!!window.SanakaNative && isMachines);
   const isCreate = location.pathname === '/machines/new';
   const isSettings = location.pathname === '/settings';
 
@@ -79,12 +79,12 @@ export function MobileBottomNav() {
         active={isHome}
         onClick={() => navigate('/')}
       />
-      <NavItem
+      {!window.SanakaNative && <NavItem
         icon={<MachineIcon />}
         label={t('home.recentMachines')}
         active={isMachines}
         onClick={() => navigate('/')}
-      />
+      />}
       <NavItem
         icon={<PlusIcon />}
         label={t('home.sidebarCreate')}

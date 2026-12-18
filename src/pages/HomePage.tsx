@@ -1,6 +1,7 @@
+import { MobileMore } from '../components/RemotePanel';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { StatusChip } from '../components/Field';
+import { MachineCard } from '../components/MachineCard';
 import { useT } from '../hooks/useT';
 import { checkMachinePaths, makeWorkspaceMachineItems, resolveWorkspaceSelection } from '../lib/machine';
 import { isSameMachinePath } from '../lib/machinePath';
@@ -8,76 +9,6 @@ import { machineRoute } from '../lib/routes';
 import { useAppStore } from '../store/AppStore';
 import type { WorkspaceMachineItem } from '../domain/schemas';
 import { MachineDetailsPage } from './MachineDetailsPage';
-
-function statusLabel(
-  status: string | undefined,
-  t: ReturnType<typeof useT>
-): string {
-  switch (status) {
-    case 'starting':
-      return t('common.states.starting');
-    case 'running':
-      return t('common.states.running');
-    case 'stopping':
-      return t('common.states.stopping');
-    case 'stopped':
-      return t('common.states.stopped');
-    default:
-      return t('common.notStarted');
-  }
-}
-
-function statusTone(status: string | undefined): 'success' | undefined {
-  if (status === 'running') return 'success';
-  if (status === 'starting' || status === 'stopping') return undefined;
-  return undefined;
-}
-
-// 虚拟机卡片组件
-interface MachineCardProps {
-  item: WorkspaceMachineItem;
-  onClick: () => void;
-  status?: string;
-  isRunning?: boolean;
-}
-
-function MachineCard({ item, onClick, status, isRunning }: MachineCardProps) {
-  const t = useT();
-  const { getRuntimeStateForMachine } = useAppStore();
-  const runtimeState = getRuntimeStateForMachine(item.id);
-  const machineStatus = runtimeState?.status;
-  const running = machineStatus === 'running' || machineStatus === 'starting';
-
-  return (
-    <button
-      className={`machine-list-card ${item.missing ? 'machine-list-card--missing' : ''}`}
-      type="button"
-      onClick={onClick}
-      disabled={item.missing}
-    >
-      <div className="machine-list-card__icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 2L2 7l10 5 10-5-10-5z" />
-          <path d="M2 12l10 5 10-5" opacity="0.75" />
-          <path d="M2 17l10 5 10-5" opacity="0.5" />
-        </svg>
-      </div>
-      <div className="machine-list-card__content">
-        <div className="machine-list-card__title">{item.title}</div>
-        <div className="machine-list-card__subtitle">
-          {item.templateLabel ?? t('common.machine')}
-          {item.author && <span className="machine-list-card__author"> · {item.author}</span>}
-        </div>
-      </div>
-      <div className="machine-list-card__status">
-        <StatusChip tone={statusTone(machineStatus)}>
-          {statusLabel(machineStatus, t)}
-        </StatusChip>
-      </div>
-      {running && <div className="machine-list-card__indicator" />}
-    </button>
-  );
-}
 
 export function HomePage() {
   const navigate = useNavigate();
@@ -123,6 +54,7 @@ export function HomePage() {
 
   useEffect(() => {
     const targetPath = primaryMachine?.path;
+    if (window.SanakaNative) return;
     if (!pathsChecked || !targetPath || primaryMachine.missing || isSameMachinePath(draft?.filePath, targetPath) || failedPath === targetPath || openingPath === targetPath) {
       return undefined;
     }
@@ -153,6 +85,12 @@ export function HomePage() {
 
   const handleMachineClick = (item: WorkspaceMachineItem) => {
     if (item.missing) return;
+    if (window.SanakaNative && item.path) {
+      void openSakaByPath(item.path).then(result => {
+        if (result) navigate(machineRoute(item.id, item.path));
+      });
+      return;
+    }
     navigate(item.path ? machineRoute(item.id, item.path) : '/');
   };
 
@@ -168,6 +106,7 @@ export function HomePage() {
       <div className="machine-list__header">
         <h1 className="machine-list__title">{t('home.recentMachines')}</h1>
         <span className="machine-list__count">{workspace.items.length}</span>
+        {window.SanakaNative && <MobileMore/>}
       </div>
       {workspace.items.length === 0 ? (
         <div className="machine-list__empty">
@@ -193,6 +132,7 @@ export function HomePage() {
             <MachineCard
               key={`${item.id}:${item.path ?? item.source}`}
               item={item}
+              status={getRuntimeStateForMachine(item.id)?.status}
               onClick={() => handleMachineClick(item)}
             />
           ))}
@@ -257,6 +197,9 @@ export function HomePage() {
     return <div className="page-loading">{t('common.loading')}</div>;
   };
 
+  if (window.SanakaNative) {
+    return renderMachineList();
+  }
   return (
     <>
       {/* 小屏幕：显示虚拟机列表 */}

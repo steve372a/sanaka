@@ -1,0 +1,646 @@
+--- a/arm64/arm-src/accel/tcg/cpu-exec.c
++++ b/arm64/arm-src/accel/tcg/cpu-exec.c
+@@ -254,7 +254,7 @@
+ 
+     tb = qatomic_read(&jc->array[hash].tb);
+     if (likely(tb &&
+-               jc->array[hash].pc == s.pc &&
++               jc->tag[hash] == jc->generation && jc->array[hash].pc == s.pc &&
+                tb->cs_base == s.cs_base &&
+                tb->flags == s.flags &&
+                tb_cflags(tb) == s.cflags)) {
+@@ -266,6 +266,7 @@
+         return NULL;
+     }
+ 
++    jc->tag[hash] = jc->generation;
+     jc->array[hash].pc = s.pc;
+     qatomic_set(&jc->array[hash].tb, tb);
+ 
+@@ -389,7 +390,22 @@
+  * If found, return the code pointer.  If not found, return
+  * the tcg epilogue so that we return into cpu_tb_exec.
+  */
+-const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++const void *sn_refill(CPUState *cpu, TCGTBCPUState s, unsigned slot);
++const void *sn_refill(CPUState *cpu, TCGTBCPUState s, unsigned slot)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    TranslationBlock *tb = tb_htable_lookup(cpu, s);
++    if (!tb) {
++        return tcg_code_gen_epilogue;
++    }
++    jc->tag[slot] = jc->generation;
++    jc->array[slot].pc = s.pc;
++    qatomic_set(&jc->array[slot].tb, tb);
++    return tb->tc.ptr;
++}
++
++const void *sn_lookup_fallback(CPUArchState *env);
++const void *sn_lookup_fallback(CPUArchState *env)
+ {
+     CPUState *cpu = env_cpu(env);
+     TranslationBlock *tb;
+@@ -996,8 +1012,15 @@
+                  */
+                 h = tb_jmp_cache_hash_func(s.pc);
+                 jc = cpu->tb_jmp_cache;
++                jc->tag[h] = jc->generation;
+                 jc->array[h].pc = s.pc;
+                 qatomic_set(&jc->array[h].tb, tb);
++                /* Prime the existing physical hint only after tb_link_page
++                 * has returned the canonical block. No transient or MMIO TBs. */
++                if (tb_page_addr1(tb) == -1 && tb_page_addr0(tb) != -1) {
++                    tb_page_addr_t pc = tb_page_addr0(tb);
++                    jc->physical[(pc ^ (pc >> 14) ^ (pc >> 28)) & 16383] = tb;
++                }
+             }
+ 
+ #ifndef CONFIG_USER_ONLY
+--- a/arm64/arm-src/accel/tcg/cputlb.c
++++ b/arm64/arm-src/accel/tcg/cputlb.c
+@@ -147,6 +147,16 @@
+     desc->window_max_entries = max_entries;
+ }
+ 
++static inline void sn_flush_local(CPUState *cpu)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    assert_cpu_is_self(cpu);
++    if (jc && unlikely(++jc->generation == 0)) {
++        /* An old tag could compare equal again. Forget all old pointers. */
++        tcg_flush_jmp_cache(cpu);
++    }
++}
++
+ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
+ {
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+@@ -391,7 +401,7 @@
+ 
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+ 
+-    tcg_flush_jmp_cache(cpu);
++    sn_flush_local(cpu);
+ 
+     if (to_clean == ALL_MMUIDX_BITS) {
+         qatomic_set(&cpu->neg.tlb.c.full_flush_count,
+@@ -741,7 +751,7 @@
+      * longer to clear each entry individually than it will to clear it all.
+      */
+     if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
+-        tcg_flush_jmp_cache(cpu);
++        sn_flush_local(cpu);
+         return;
+     }
+ 
+@@ -1551,8 +1561,22 @@
+     CPUTLBEntryFull *full;
+     void *p;
+ 
+-    (void)probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
+-                                cpu_mmu_index(env_cpu(env), true), false,
++    CPUState *cpu = env_cpu(env);
++    int idx = cpu_mmu_index(cpu, true);
++    uintptr_t slot = tlb_index(cpu, idx, addr);
++    CPUTLBEntry *e = &cpu_tlb_fast(cpu, idx)->table[slot];
++    /* An exact tag excludes MMIO, watchpoints, subpage checks, and any
++     * forced-slow flags. ROMD has a different xlat_offset convention. */
++    if (likely(tlb_read_idx(e, MMU_INST_FETCH) == (addr & TARGET_PAGE_MASK))) {
++        full = &cpu->neg.tlb.d[idx].fulltlb[slot];
++        if (likely(full->lg_page_size >= TARGET_PAGE_BITS &&
++                   memory_region_is_ram(full->section->mr))) {
++            *hostp = (void *)((uintptr_t)addr + e->addend);
++            return addr + full->xlat_offset;
++        }
++    }
++    (void)probe_access_internal(cpu, addr, 1, MMU_INST_FETCH,
++                                idx, false,
+                                 hostp, &full, 0, false);
+ 
+     p = *hostp;
+--- a/arm64/arm-src/accel/tcg/tb-jmp-cache.h
++++ b/arm64/arm-src/accel/tcg/tb-jmp-cache.h
+@@ -31,6 +31,10 @@
+     /* Owner-only physical hints. Always retranslate the virtual address
+      * and compare all TB flags. Cleared before any JIT storage is reused. */
+     TranslationBlock *physical[16384];
++    /* Only this vCPU can access or advance the address-space generation.
++     * Global TB invalidations still atomically clear the original pointers. */
++    uint32_t generation;
++    uint32_t tag[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+--- a/arm64/arm-src/accel/tcg/tb-maint.c
++++ b/arm64/arm-src/accel/tcg/tb-maint.c
+@@ -925,10 +925,11 @@
+     CPUState *cpu;
+ 
+     if (tb_cflags(tb) & CF_PCREL) {
+-        /* A TB may be at any virtual address */
+-        CPU_FOREACH(cpu) {
+-            tcg_flush_jmp_cache(cpu);
+-        }
++        /* CF_INVALID was set atomically before removing this block.
++         * Aliases are rejected by the exact cflags tests in both lookup
++         * paths. A region reset still clears *all* pointers before reuse. */
++        assert(tb_cflags(tb) & CF_INVALID);
++        return;
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+ 
+--- a/arm64/arm-src/accel/tcg/tcg-accel-ops.c
++++ b/arm64/arm-src/accel/tcg/tcg-accel-ops.c
+@@ -146,10 +146,35 @@
+             CPU_SET(i, &fast);
+         }
+     }
+-    if (CPU_COUNT(&fast) >= current_machine->smp.max_cpus + 1 &&
++    if (!io && current_cpu && current_machine->smp.max_cpus == 2 &&
++        CPU_COUNT(&fast) >= 4 && CPU_COUNT(&fast) < CPU_COUNT(&allowed)) {
++        int primary = -1, backup = -1, primaries = 0;
++        for (int i = 0; i < CPU_SETSIZE; ++i) {
++            if (!CPU_ISSET(i, &fast)) {
++                continue;
++            }
++            if (capacity[i] == peak) {
++                primary = i;
++                primaries++;
++            } else if (backup < 0 || capacity[i] > capacity[backup]) {
++                backup = i;
++            }
++        }
++        if (primaries == 1 && backup >= 0) {
++            if (current_cpu->cpu_index == 0) {
++                CPU_ZERO(&fast);
++                CPU_SET(primary, &fast);
++
++            } else {
++                CPU_ZERO(&fast);
++                CPU_SET(backup, &fast);
++            }
++        }
++    }
++    if (CPU_COUNT(&fast) >= (io ? current_machine->smp.max_cpus + 1 : 1) &&
+         CPU_COUNT(&fast) < CPU_COUNT(&allowed) &&
+         !sched_setaffinity(0, sizeof(fast), &fast)) {
+-        deadline = g_get_monotonic_time() + (io ? 20 : 90) * G_USEC_PER_SEC;
++        deadline = g_get_monotonic_time() + (io ? 20 : 60) * G_USEC_PER_SEC;
+         if (io) {
+             io_allowed = allowed;
+             qatomic_store_release(&io_deadline, deadline);
+@@ -157,14 +182,113 @@
+     }
+ }
+ 
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * Isolated experiment. Report measured vCPU work in 60 Hz intervals, excluding
++ * waits in the main loop. Never change Android power mode or boost idle time. */
++#include <dlfcn.h>
++#include "qemu/notify.h"
++
++typedef struct APerformanceHintManager APerformanceHintManager;
++typedef struct APerformanceHintSession APerformanceHintSession;
++
++typedef struct SnHint {
++    Notifier cleanup;
++    void *lib;
++    APerformanceHintSession *session;
++    int (*report)(APerformanceHintSession *, int64_t);
++    void (*close)(APerformanceHintSession *);
++    int64_t until, window, busy;
++    unsigned sent;
++    bool initialized;
++} SnHint;
++
++static __thread SnHint sn_hint;
++
++static void sn_hint_stop(Notifier *n, void *unused)
++{
++    SnHint *h = container_of(n, SnHint, cleanup);
++    if (h->session) {
++        h->close(h->session);
++        h->session = NULL;
++        fprintf(stderr, "Sanaka hint reports=%u\n", h->sent);
++    }
++    if (h->lib) {
++        dlclose(h->lib);
++        h->lib = NULL;
++    }
++}
++
++static void sn_hint_init(SnHint *h)
++{
++    APerformanceHintManager *(*manager)(void);
++    APerformanceHintSession *(*create)(APerformanceHintManager *, const int32_t *,
++                                       size_t, int64_t);
++    int32_t tid = gettid();
++    APerformanceHintManager *mgr;
++    h->initialized = true;
++    h->lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
++    if (h->lib) {
++        manager = dlsym(h->lib, "APerformanceHint_getManager");
++        create = dlsym(h->lib, "APerformanceHint_createSession");
++        h->report = dlsym(h->lib, "APerformanceHint_reportActualWorkDuration");
++        h->close = dlsym(h->lib, "APerformanceHint_closeSession");
++        if (manager && create && h->report && h->close && (mgr = manager())) {
++            h->session = create(mgr, &tid, 1, 8333333);
++        }
++    }
++    fprintf(stderr, "Sanaka hint tid=%d active=%d\n", tid, h->session != NULL);
++    if (!h->session) {
++        sn_hint_stop(&h->cleanup, NULL);
++        return;
++    }
++    h->cleanup.notify = sn_hint_stop;
++    qemu_thread_atexit_add(&h->cleanup);
++    h->window = g_get_monotonic_time();
++    h->until = h->window + 60 * G_USEC_PER_SEC;
++}
++
++static inline int64_t sn_hint_begin(void)
++{
++    if (!sn_hint.initialized) {
++        sn_hint_init(&sn_hint);
++    }
++    return sn_hint.session ? g_get_monotonic_time() : 0;
++}
++
++static inline void sn_hint_finish(int64_t start)
++{
++    SnHint *h = &sn_hint;
++    int64_t now = g_get_monotonic_time();
++    if (start - h->window > 50000) {
++        h->window = start;
++        h->busy = 0;
++    }
++    h->busy += now - start;
++    if (now - h->window < G_USEC_PER_SEC / 60 || !h->busy) {
++        return;
++    }
++    if (now >= h->until || h->report(h->session, h->busy * 1000)) {
++        qemu_thread_atexit_remove(&h->cleanup);
++        sn_hint_stop(&h->cleanup, NULL);
++        return;
++    }
++    h->sent++;
++    h->window = now;
++    h->busy = 0;
++}
++
+ int tcg_cpu_exec(CPUState *cpu)
+ {
+     int ret;
+     assert(tcg_enabled());
+     sanaka_boot_affinity(false);
++    int64_t start = sn_hint_begin();
+     cpu_exec_start(cpu);
+     ret = cpu_exec(cpu);
+     cpu_exec_end(cpu);
++    if (start) {
++        sn_hint_finish(start);
++    }
+ 
+     return ret;
+ }
+--- a/arm64/arm-src/tcg/aarch64/tcg-target.c.inc
++++ b/arm64/arm-src/tcg/aarch64/tcg-target.c.inc
+@@ -1620,6 +1620,9 @@
+     tcg_out_ld_helper_args(s, lb, &ldst_helper_param);
+     tcg_out_call_int(s, qemu_ld_helpers[opc & MO_SIZE]);
+     tcg_out_ld_helper_ret(s, lb, false, &ldst_helper_param);
++    if (lb->acquire_load) {
++        tcg_out_mb(s, TCG_MO_LD_LD);
++    }
+     tcg_out_goto(s, lb->raddr);
+     return true;
+ }
+--- a/arm64/arm-src/tcg/tcg.c
++++ b/arm64/arm-src/tcg/tcg.c
+@@ -99,6 +99,7 @@
+ 
+ struct TCGLabelQemuLdst {
+     bool release_store;
++    bool acquire_load;
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
+     MemOpIdx oi;
+     TCGType type;           /* result type of a load */
+@@ -1939,6 +1940,39 @@
+     tcg_region_prologue_set(s);
+ }
+ 
++/* SPDX-License-Identifier: MIT
++ * The system translator owns one TCG context per thread. Rebuild the index
++ * for every TB, including retries after translation overflow. Entries use
++ * index + 1, so a zeroed head is empty and collisions never evict a temp. */
++static __thread struct {
++    uint16_t head[128];
++    uint16_t next[TCG_MAX_TEMPS];
++} sn_const;
++
++static TCGTemp *tcg_temp_alloc(TCGContext *s);
++
++static inline TCGTemp *sn_constant(TCGContext *s, TCGType type, int64_t val)
++{
++    QEMU_BUILD_BUG_ON(TCG_MAX_TEMPS > UINT16_MAX);
++    uint64_t v = val;
++    unsigned h = (v ^ (v >> 7) ^ (v >> 32) ^ (type * 53u)) & 127;
++    for (unsigned link = sn_const.head[h]; link; link = sn_const.next[link - 1]) {
++        TCGTemp *ts = &s->temps[link - 1];
++        if (ts->type == type && ts->val == val) {
++            return ts;
++        }
++    }
++    TCGTemp *ts = tcg_temp_alloc(s);
++    ts->base_type = ts->type = type;
++    ts->kind = TEMP_CONST;
++    ts->temp_allocated = 1;
++    ts->val = val;
++    unsigned i = ts - s->temps;
++    sn_const.next[i] = sn_const.head[h];
++    sn_const.head[h] = i + 1;
++    return ts;
++}
++
+ void tcg_func_start(TCGContext *s)
+ {
+     tcg_pool_reset(s);
+@@ -1947,12 +1981,7 @@
+     /* No temps have been previously allocated for size or locality.  */
+     tcg_temp_ebb_reset_freed(s);
+ 
+-    /* No constant temps have been previously allocated. */
+-    for (int i = 0; i < TCG_TYPE_COUNT; ++i) {
+-        if (s->const_table[i]) {
+-            g_hash_table_remove_all(s->const_table[i]);
+-        }
+-    }
++    memset(sn_const.head, 0, sizeof(sn_const.head));
+ 
+     s->nb_ops = 0;
+     s->nb_labels = 0;
+@@ -2251,26 +2280,7 @@
+ TCGTemp *tcg_constant_internal(TCGType type, int64_t val)
+ {
+     TCGContext *s = tcg_ctx;
+-    GHashTable *h = s->const_table[type];
+-    TCGTemp *ts;
+-
+-    if (h == NULL) {
+-        h = g_hash_table_new(g_int64_hash, g_int64_equal);
+-        s->const_table[type] = h;
+-    }
+-
+-    ts = g_hash_table_lookup(h, &val);
+-    if (ts == NULL) {
+-        ts = tcg_temp_alloc(s);
+-        ts->base_type = type;
+-        ts->type = type;
+-        ts->kind = TEMP_CONST;
+-        ts->temp_allocated = 1;
+-        ts->val = val;
+-        g_hash_table_insert(h, &ts->val, ts);
+-    }
+-
+-    return ts;
++    return sn_constant(s, type, val);
+ }
+ 
+ TCGv_i32 tcg_constant_i32(int32_t val)
+@@ -3825,6 +3835,19 @@
+     int nb_temps = s->nb_temps;
+     TCGOp *op, *ebb;
+ 
++    /* A lone final exit has no temporary operands. With no
++     * other label, every TEMP_TB is used in at most one extended block. */
++    TCGOp *tail = QTAILQ_LAST(&s->ops);
++    TCGOp *prev = tail ? QTAILQ_PREV(tail, link) : NULL;
++    if (!s->nb_labels || (s->nb_labels == 1 && tail && tail->opc == INDEX_op_exit_tb &&
++                          prev && prev->opc == INDEX_op_set_label && arg_label(prev->args[0]) == s->exitreq_label)) {
++        for (int i = s->nb_globals; i < nb_temps; i++) {
++            if (s->temps[i].kind == TEMP_TB) {
++                s->temps[i].kind = TEMP_EBB;
++            }
++        }
++        return;
++    }
+     for (int i = s->nb_globals; i < nb_temps; ++i) {
+         s->temps[i].state_ptr = NULL;
+     }
+@@ -5146,6 +5169,61 @@
+     if (IS_DEAD_ARG(0)) {
+         temp_dead(s, ots);
+     }
++}
++
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * In x86 TSO the required order between adjacent guest loads can be
++ * implemented with an acquire on the first load. Never cross a helper,
++ * label, branch, store, plugin callback or another memory barrier. */
++static const TCGOp *sn_next_memory_op(const TCGOp *op, bool forward)
++{
++    for (unsigned i = 0; i < 16; ++i) {
++        op = forward ? QTAILQ_NEXT(op, link) : QTAILQ_PREV(op, link);
++        if (!op || op->opc == INDEX_op_mb || op->opc == INDEX_op_plugin_cb ||
++            op->opc == INDEX_op_plugin_mem_cb ||
++            (tcg_op_defs[op->opc].flags & (TCG_OPF_BB_END | TCG_OPF_CALL_CLOBBER |
++                                           TCG_OPF_SIDE_EFFECTS | TCG_OPF_BB_EXIT))) {
++            return op;
++        }
++    }
++    return NULL;
++}
++
++static bool sn_load_pair(TCGContext *s, const TCGOp *ld, const TCGOp *mb)
++{
++    return tcg_use_softmmu && s->guest_mo == (TCG_MO_ALL & ~TCG_MO_ST_LD) &&
++           ld && ld->opc == INDEX_op_qemu_ld &&
++           (get_memop(ld->args[2]) & (MO_BSWAP | MO_SIZE)) <= MO_64 &&
++           mb && mb->opc == INDEX_op_mb &&
++           mb->args[0] == (TCG_BAR_SC | TCG_MO_LD_LD);
++}
++
++static void sn_ldar(TCGContext *s, TCGType type, TCGReg data, TCGReg addr, MemOpIdx oi)
++{
++    HostAddress h;
++    MemOp op = get_memop(oi);
++    unsigned size = op & MO_SIZE;
++    if (memop_alignment_bits(op) < size) {
++        op = (op & ~(MO_AMASK | MO_ALIGN_TLB_ONLY)) | MO_ALIGN;
++    }
++    TCGLabelQemuLdst *l = prepare_host_addr(s, &h, addr,
++                                            make_memop_idx(op, get_mmuidx(oi)), true);
++    if (h.index_ext == TCG_TYPE_I32) {
++        tcg_out_insn(s, addsub_ext, ADD, TCG_TYPE_I64, TCG_REG_TMP2,
++                     h.base, h.index, MO_32, 0);
++    } else {
++        tcg_out_insn(s, addsub_shift, ADD, 1, TCG_REG_TMP2, h.base, h.index);
++    }
++    /* LDAR{B,H,W,X} Rt, [X30]. LDAR zero-extends its result. */
++    tcg_out32(s, 0x08dffc00u | (size << 30) | (TCG_REG_TMP2 << 5) | data);
++    if ((op & MO_SIGN) && size < MO_64) {
++        tcg_out_sxt(s, type, size, data, data);
++    }
++    l->acquire_load = true;
++    l->type = type;
++    l->oi = oi;
++    l->datalo_reg = data;
++    l->raddr = tcg_splitwx_to_rx(s->code_ptr);
+ }
+ 
+ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+@@ -5725,6 +5803,11 @@
+             const TCGOutOpQemuLdSt *out =
+                 container_of(all_outop[op->opc], TCGOutOpQemuLdSt, base);
+ 
++            if (op->opc == INDEX_op_qemu_ld &&
++                sn_load_pair(s, op, sn_next_memory_op(op, true))) {
++                sn_ldar(s, type, new_args[0], new_args[1], new_args[2]);
++                break;
++            }
+             if (op->opc == INDEX_op_qemu_st &&
+                 sanaka_release_pair(s, QTAILQ_PREV(op, link), op)) {
+                 sanaka_stlr(s, type, new_args[0], new_args[1], new_args[2]);
+@@ -6736,7 +6819,8 @@
+             tcg_out_br(s, arg_label(op->args[0]));
+             break;
+         case INDEX_op_mb:
+-            if (!sanaka_release_pair(s, op, QTAILQ_NEXT(op, link))) {
++            if (!sanaka_release_pair(s, op, QTAILQ_NEXT(op, link)) &&
++                !sn_load_pair(s, sn_next_memory_op(op, false), op)) {
+                 tcg_out_mb(s, op->args[0]);
+             }
+             break;
+--- a/src/hw/scsi/mptsas.c
++++ b/src/hw/scsi/mptsas.c
+@@ -32,6 +32,7 @@
+ #include "qemu/module.h"
+ #include "hw/scsi/scsi.h"
+ #include "scsi/constants.h"
++#include "qemu/defer-call.h"
+ #include "trace.h"
+ #include "qapi/error.h"
+ #include "mptsas.h"
+@@ -749,7 +750,15 @@
+     }
+ }
+ 
+-static void mptsas_fetch_request(MPTSASState *s)
++static void sn_end_reads(unsigned *reads)
++{
++    if (*reads) {
++        *reads = 0;
++        defer_call_end();
++    }
++}
++
++static void mptsas_fetch_request(MPTSASState *s, unsigned *reads)
+ {
+     PCIDevice *pci = (PCIDevice *) s;
+     char req[MPTSAS_MAX_REQUEST_SIZE];
+@@ -777,8 +786,22 @@
+         /* SCSI I/O requests are separate from mptsas_process_message
+          * because they cannot be sent through the doorbell yet.
+          */
+-        mptsas_process_scsi_io_request(s, (MPIMsgSCSIIORequest *)req, addr);
++        MPIMsgSCSIIORequest *io = (MPIMsgSCSIIORequest *)req;
++        /* Never carry a batch over a write, flush, task management
++         * request, FIFO drain or reset. No extra wait for a lone read. */
++        if (io->CDB[0] == READ_10 || io->CDB[0] == READ_16) {
++            if (!(*reads)++) {
++                defer_call_begin();
++            }
++        } else {
++            sn_end_reads(reads);
++        }
++        mptsas_process_scsi_io_request(s, io, addr);
++        if (*reads == 16) {
++            sn_end_reads(reads);
++        }
+     } else {
++        sn_end_reads(reads);
+         mptsas_process_message(s, (MPIRequestHeader *)req);
+     }
+ }
+@@ -791,9 +814,11 @@
+         mptsas_set_fault(s, MPI_IOCSTATUS_INVALID_STATE);
+         return;
+     }
++    unsigned reads = 0;
+     while (!MPTSAS_FIFO_EMPTY(s, request_post)) {
+-        mptsas_fetch_request(s);
+-    }
++        mptsas_fetch_request(s, &reads);
++    }
++    sn_end_reads(&reads);
+ }
+ 
+ static void mptsas_soft_reset(MPTSASState *s)
+--- a/src/target/i386/tcg/translate.c
++++ b/src/target/i386/tcg/translate.c
+@@ -34,6 +34,64 @@
+ #include "decode-new.h"
+ 
+ #include "exec/log.h"
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * Only linked into the x86 system lab builds. Do not keep any extra TB
++ * pointers: the existing jump cache still owns invalidation and remaps. */
++#include "accel/tcg/internal-common.h"
++#include "exec/helper-proto-common.h"
++#include "../../../../arm64/arm-src/accel/tcg/tb-hash.h"
++
++static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs)
++{
++    CPUX86State *env = cpu_env(cs);
++    uint32_t flags, cs_base;
++    vaddr pc;
++
++    flags = env->hflags |
++        (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK | AC_MASK));
++    if (env->hflags & HF_CS64_MASK) {
++        cs_base = 0;
++        pc = env->eip;
++    } else {
++        cs_base = env->segs[R_CS].base;
++        pc = (uint32_t)(cs_base + env->eip);
++    }
++
++    return (TCGTBCPUState){ .pc = pc, .flags = flags, .cs_base = cs_base };
++}
++
++
++const void *sn_lookup_fallback(CPUArchState *env);
++static bool sn_use_traces;
++const void *sn_refill(CPUState *cpu, TCGTBCPUState s, unsigned slot);
++
++static void __attribute__((constructor)) sn_dispatch_init(void)
++{
++    sn_use_traces = g_strcmp0(g_getenv("SANAKA_HOT_TB"), "1") == 0;
++}
++
++const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++{
++    CPUState *cpu = env_cpu(env);
++    TCGTBCPUState state = x86_get_tb_cpu_state(cpu);
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    unsigned slot = tb_jmp_cache_hash_func(state.pc);
++    TranslationBlock *tb = qatomic_read(&jc->array[slot].tb);
++
++    if (unlikely(sn_use_traces || !QTAILQ_EMPTY(&cpu->breakpoints) ||
++                 qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC))) {
++        return sn_lookup_fallback(env);
++    }
++    cpu->neg.can_do_io = true;
++    state.cflags = curr_cflags(cpu);
++    if (likely(tb && jc->tag[slot] == jc->generation && jc->array[slot].pc == state.pc &&
++               tb->cs_base == state.cs_base && tb->flags == state.flags &&
++               tb_cflags(tb) == state.cflags)) {
++        return tb->tc.ptr;
++    }
++    return sn_refill(cpu, state, slot);
++}
++
+ 
+ #define HELPER_H "helper.h"
+ #include "exec/helper-info.c.inc"

@@ -1,0 +1,940 @@
+diff --git a/src/boot.c b/src/boot.c
+index 5c37daf..c9546ab 100644
+--- a/src/boot.c
++++ b/src/boot.c
+@@ -21,6 +21,13 @@
+ #include "string.h" // memset
+ #include "util.h" // irqtimer_calc
+ #include "tcgbios.h" // tpm_*
++#include "biosvar.h"
++#include "hw/usb-hid.h"
++#include "hw/ps2port.h"
++#include "menu.h"
++#include "hw/ata.h"
++#include "stacks.h"
++#include "x86.h"
+ 
+ /****************************************************************
+  * Helper search functions
+@@ -690,18 +697,194 @@ static const char menuchars[] = {
+     'u', 'v', 'w', 'x', 'y', 'z'
+ };
+ 
++int sn_display(struct sn_menu *m);
++void sn_frame(void *, const void *, u32);
++void sn_text(void);
++
++static int
++sn_input(int *x, int *y, int *click)
++{
++    int k = get_keystroke(0);
++    *x = GET_LOW(SnX);
++    *y = GET_LOW(SnY);
++    *click = GET_LOW(SnClick);
++    SET_LOW(SnClick, 0);
++    return k;
++}
++
++static void
++sn_trace(int action, int frames, int millis)
++{
++    dprintf(1, "Sanaka UI %d frames=%d ms=%d\n", action, frames, millis);
++}
++
++static int
++sn_read64k(void *disk, u32 block, void *buf)
++{
++    struct drive_s *drive = disk;
++    if (!drive || drive->blksize != 512 || drive->sectors < 128)
++        return -1;
++    if (block >= drive->sectors >> 7)
++        block %= (u32)(drive->sectors >> 7);
++    struct disk_op_s op = { .drive_fl = drive, .buf_fl = buf, .count = 128,
++                            .command = CMD_READ, .lba = (u64)block << 7 };
++    int status = drive->type == DTYPE_ATA ? ata_process_op(&op) : process_op(&op);
++    return status || op.count != 128 ? -1 : 0;
++}
++
++static int
++sn_show(int setup)
++{
++    const u32 *rom = (const u32*)SN_ADDR;
++    if (*rom != 0x324d4e53)
++        return -1;
++    struct sn_menu *m = malloc_tmphigh(sizeof(*m));
++    if (!m)
++        return -1;
++    memset(m, 0, sizeof(*m));
++    m->back = malloc_tmphigh(640*480*4);
++    int result = -1;
++    if (!m->back || sn_display(m))
++        goto done;
++    m->setup = setup;
++    m->now = timer_calc;
++    m->input = sn_input;
++    m->wait = yield_toirq;
++    m->frame = sn_frame;
++    m->trace = sn_trace;
++    m->read64k = sn_read64k;
++    struct pci_device *svga = pci_find_device(0x15ad, 0x0405);
++    if (svga) {
++        m->svga = pci_config_readl(svga->bdf, 0x10) & 0xfffc;
++        m->fifo = pci_config_readl(svga->bdf, 0x18) & ~15u;
++        m->video = pci_config_readl(svga->bdf, 0x14) & ~15u;
++    }
++    sn_clock(m->clock, 0);
++    m->linked = inb(SN_PORT) == 0x53;
++    m->hold = romfile_loadint("opt/sanaka/hold", '5') - '0';
++    m->speed = romfile_loadint("opt/sanaka/speed", '1') - '0';
++    int initial = rtc_read(CMOS_BIOS_BOOTFLAG2);
++    m->order = initial >= 1 && initial <= 3 ? initial : 0;
++    struct bootentry_s *devices[SN_MAX], *entry;
++    int count[6] = {0};
++    hlist_for_each_entry(entry, &BootList, node) {
++        int type = entry->type;
++        if (m->count == SN_MAX)
++            break;
++        if (type == IPL_TYPE_BEV)
++            type = 4;
++        else if (type < IPL_TYPE_FLOPPY || type > IPL_TYPE_CDROM)
++            continue;
++        struct sn_device *d = &m->devices[m->count];
++        if (type == IPL_TYPE_HARDDISK) {
++            if (!m->disk)
++                m->disk = entry->drive;
++            d->mib = entry->drive->sectors >> 11;
++            d->bus = entry->drive->type;
++            if ((d->bus & 0xf0) == 0x70)
++                type = 5;
++        }
++        d->type = type;
++        d->number = ++count[type];
++        devices[m->count++] = entry;
++    }
++    SET_LOW(SnX, 320);
++    SET_LOW(SnY, 350);
++    SET_LOW(SnButtons, 0);
++    SET_LOW(SnClick, 0);
++    SET_LOW(SnActive, 1);
++    ps2_mouse_command(PSMOUSE_CMD_ENABLE, NULL);
++    while (get_keystroke(0) >= 0)
++        ;
++    dprintf(1, "Sanaka UI ready setup=%d devices=%d\n", setup, m->count);
++    int (*menu)(struct sn_menu *) = (void*)(SN_ADDR+16);
++    int selection = menu(m);
++    if (m->apply_clock)
++        sn_clock(m->clock, 1);
++    SET_LOW(SnActive, 0);
++    ps2_mouse_command(PSMOUSE_CMD_DISABLE, NULL);
++    SET_EBDA(get_ebda_seg(), mouse_flag1, 0);
++    enable_vga_console();
++    dprintf(1, "Sanaka UI exit %d\n", selection);
++    if (selection >= 0 && selection < m->count) {
++        entry = devices[selection];
++        hlist_del(&entry->node);
++        entry->priority = 0;
++        hlist_add_head(&entry->node, &BootList);
++    }
++    result = 0;
++done:
++    free(m->back);
++    free(m);
++    return result;
++}
++
++// Translate only the display copy of legacy device descriptions. Keep the
++// generated device identity, bus addresses and boot priority unchanged.
++static const char *
++sn_description(char *dest, int size, const char *src)
++{
++    extern struct sn_console SnConsole;
++    static const char *const words[] = {
++        "Floppy [drive ", "DVD/CD", " Hard-Disk", " Drive ", " Device]",
++        "Virtio disk", "SD card", "MMC drive", "Ramdisk", "NVMe NS ",
++        "-byte blocks + ", "-byte metadata", "iBytes)",
++    };
++    if (!SnConsole.base || !src)
++        return strtcpy(dest, src ? src : "Unknown", size);
++    int n = 0;
++    while (*src && n < size - 1) {
++        int i;
++        for (i = 0; i < ARRAY_SIZE(words); i++) {
++            const char *word = words[i];
++            int len = 0;
++            while (word[len] && word[len] == src[len])
++                len++;
++            if (word[len])
++                continue;
++            src += len;
++            word = sn_translate((const void *)(SN_ADDR + 65536), word);
++            while (*word && n < size - 1)
++                dest[n++] = *word++;
++            break;
++        }
++        if (i == ARRAY_SIZE(words))
++            dest[n++] = *src++;
++    }
++    dest[n] = 0;
++    return dest;
++}
++
+ // Show IPL option menu.
+ void
+-interactive_bootmenu(void)
++interactive_bootmenu(int splashkey)
+ {
+     if (! CONFIG_BOOTMENU)
+         return;
++    if (splashkey == 0x3c || splashkey == 0x86) {
++        wait_threads();
++        if (!sn_show(splashkey == 0x3c))
++            return;
++        enable_vga_console();
++    }
++    if (splashkey == 0x3c) {
++        printf("\nSanaka BIOS Setup - current boot only\n"
++               "  F12   Select boot device\n"
++               "  Enter Continue with configured boot order\n");
++        for (;;) {
++            int key = get_keystroke(1000);
++            if (key == 0x86)
++                break;
++            if (key == 1 || key == 0x1c)
++                return;
++        }
++    }
+     int show_boot_menu = romfile_loadint("etc/show-boot-menu", 1);
+-    if (!show_boot_menu)
++    if (!show_boot_menu && !splashkey)
+         return;
+ 
+     // skip menu if only one boot device and no TPM
+-    if (show_boot_menu == 2 && !tpm_can_show_menu()
++    if (!splashkey && show_boot_menu == 2 && !tpm_can_show_menu()
+         && !hlist_empty(&BootList) && !BootList.first->next) {
+         dprintf(1, "Only one boot device present. Skip boot menu.\n");
+         printf("\n");
+@@ -711,7 +894,7 @@ interactive_bootmenu(void)
+     int menutime = romfile_loadint("etc/boot-menu-wait", DEFAULT_BOOTMENU_WAIT);
+     int menukey = romfile_loadint("etc/boot-menu-key", 1);
+     int scan_code;
+-    if (menutime >= 0) {
++    if (!splashkey && menutime >= 0) {
+         while (get_keystroke(0) >= 0)
+             ;
+ 
+@@ -736,12 +919,12 @@ interactive_bootmenu(void)
+     int maxmenu = 0;
+     struct bootentry_s *pos, *boot = NULL;
+     hlist_for_each_entry(pos, &BootList, node) {
+-        char desc[77];
++        char desc[160];
+         if (maxmenu >= ARRAY_SIZE(menuchars)) {
+             break;
+         }
+         printf("%c. %s\n", menuchars[maxmenu]
+-               , strtcpy(desc, pos->description, ARRAY_SIZE(desc)));
++               , sn_description(desc, ARRAY_SIZE(desc), pos->description));
+         maxmenu++;
+     }
+     if (tpm_can_show_menu()) {
+@@ -862,10 +1045,50 @@ bcv_prepboot(void)
+  * Boot code (int 18/19)
+  ****************************************************************/
+ 
++// After the settings terminator, report attempts in order. Keep the wire
++// format independent of the selected locale. Only '-' is a final failure.
++u8 SnAttempts[20] VARLOW, SnAttemptCount VARLOW;
++static void
++sn_report(u8 event)
++{
++    if (event != '+' && event != '-' && SnAttemptCount < ARRAY_SIZE(SnAttempts))
++        SnAttempts[SnAttemptCount++] = event;
++    if (inb(SN_PORT) == 0x53)
++        outb(event, SN_PORT);
++}
++
++// An option ROM may take over VGA before returning via INT 18. Repaint
++// previous attempts without touching the drives or emitting events again.
++static void
++sn_replay(void)
++{
++    int i;
++    for (i = 0; i < SnAttemptCount; i++) {
++        int code = SnAttempts[i];
++        if (code == 'r') {
++            printf("Booting from ROM...\n");
++        } else if (code == 'h' || code == 'H' || code == 'f' || code == 'F') {
++            if (code == 'h' || code == 'H')
++                printf("Booting from Hard Disk...\n");
++            else
++                printf("Booting from Floppy...\n");
++            if (code == 'h' || code == 'f')
++                printf("Boot failed: could not read the boot disk\n\n");
++            else
++                printf("Boot failed: not a bootable disk\n\n");
++        } else if (code != 'x') {
++            printf("Booting from DVD/CD...\n");
++            printf("Boot failed: Could not read from CDROM (code %04x)\n",
++                   code >= 'a' ? code-'a'+10 : code-'0');
++        }
++    }
++}
++
+ // Jump to a bootup entry point.
+ static void
+ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
+ {
++    sn_text();
+     dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
+     struct bregs br;
+     memset(&br, 0, sizeof(br));
+@@ -895,6 +1118,7 @@ boot_disk(u8 bootdrv, int checksig)
+     call16_int(0x13, &br);
+ 
+     if (br.flags & F_CF) {
++        sn_report(bootdrv ? 'h' : 'f');
+         printf("Boot failed: could not read the boot disk\n\n");
+         return;
+     }
+@@ -902,6 +1126,7 @@ boot_disk(u8 bootdrv, int checksig)
+     if (checksig) {
+         struct mbr_s *mbr = (void*)0;
+         if (GET_FARVAR(bootseg, mbr->signature) != MBR_SIGNATURE) {
++            sn_report(bootdrv ? 'H' : 'F');
+             printf("Boot failed: not a bootable disk\n\n");
+             return;
+         }
+@@ -913,6 +1138,7 @@ boot_disk(u8 bootdrv, int checksig)
+     u16 bootip = (bootseg & 0x0fff) << 4;
+     bootseg &= 0xf000;
+ 
++    sn_report('+');
+     call_boot_entry(SEGOFF(bootseg, bootip), bootdrv);
+ }
+ 
+@@ -926,6 +1152,7 @@ boot_cdrom(struct drive_s *drive)
+ 
+     int status = cdrom_boot(drive);
+     if (status) {
++        sn_report(status > 0 && status <= 13 ? "0123456789abcd"[status] : 'x');
+         printf("Boot failed: Could not read from CDROM (code %04x)\n", status);
+         return;
+     }
+@@ -939,6 +1166,7 @@ boot_cdrom(struct drive_s *drive)
+     u16 bootip = (bootseg & 0x0fff) << 4;
+     bootseg &= 0xf000;
+ 
++    sn_report('+');
+     call_boot_entry(SEGOFF(bootseg, bootip), bootdrv);
+ }
+ 
+@@ -949,6 +1177,7 @@ boot_cbfs(struct cbfs_file *file)
+     if (!CONFIG_COREBOOT_FLASH)
+         return;
+     printf("Booting from CBFS...\n");
++    sn_text();
+     cbfs_run_payload(file);
+ }
+ 
+@@ -957,6 +1186,7 @@ static void
+ boot_rom(u32 vector)
+ {
+     printf("Booting from ROM...\n");
++    sn_report('r');
+     struct segoff_s so;
+     so.segoff = vector;
+     call_boot_entry(so, 0);
+@@ -966,6 +1196,7 @@ boot_rom(u32 vector)
+ static void
+ boot_fail(void)
+ {
++    sn_report('-');
+     if (BootRetryTime == (u32)-1)
+         printf("No bootable device.\n");
+     else
+@@ -1030,6 +1261,11 @@ int BootSequence VARLOW = -1;
+ void VISIBLE32FLAT
+ handle_18(void)
+ {
++    extern struct sn_console SnConsole;
++    if (!SnConsole.base) {
++        enable_vga_console();
++        sn_replay();
++    }
+     debug_enter(NULL, DEBUG_HDL_18);
+     int seq = BootSequence + 1;
+     BootSequence = seq;
+@@ -1041,6 +1277,7 @@ void VISIBLE32FLAT
+ handle_19(void)
+ {
+     debug_enter(NULL, DEBUG_HDL_19);
++    SnAttemptCount = 0;
+     BootSequence = 0;
+     do_boot(0);
+ }
+diff --git a/src/bootsplash.c b/src/bootsplash.c
+index 538b316..c311d3a 100644
+--- a/src/bootsplash.c
++++ b/src/bootsplash.c
+@@ -15,6 +15,8 @@
+ #include "std/vbe.h" // struct vbe_info
+ #include "string.h" // memset
+ #include "util.h" // enable_bootsplash
++#include "menu.h"
++#include "x86.h"
+ 
+ 
+ /****************************************************************
+@@ -36,6 +38,9 @@ call16_int10(struct bregs *br)
+  * VGA text / graphics console
+  ****************************************************************/
+ 
++extern u32 SnVideo, SnBase, SnDepth;
++struct sn_console SnConsole VARLOW;
++
+ void
+ enable_vga_console(void)
+ {
+@@ -44,8 +49,14 @@ enable_vga_console(void)
+ 
+     /* Enable VGA text mode */
+     memset(&br, 0, sizeof(br));
+-    br.ax = 0x0003;
++    br.ax = SnVideo ? 0x4f02 : 3;
++    br.bx = SnVideo | VBE_MODE_LINEAR_FRAME_BUFFER;
+     call16_int10(&br);
++    memset(&SnConsole, 0, sizeof(SnConsole));
++    if (SnVideo && br.ax == 0x4f) {
++        SnConsole.base = (void *)SnBase;
++        SnConsole.bytes = SnDepth / 8;
++    }
+ 
+     // Write to screen.
+     printf("SeaBIOS (version %s)\n", VERSION);
+@@ -92,8 +103,192 @@ find_videomode(struct vbe_info *vesa_info, struct vbe_mode_info *mode_info
+     }
+ }
+ 
++// Sanaka artwork is in the unused prefix of the 256 KiB PC ROM. Each
++// run contains literal BGR pixels or repeats pixels one scanline above.
++#define SANAKA_WIDTH 640
++#define SANAKA_PIXELS (SANAKA_WIDTH * 480)
++static int
++sanaka_frame(u32 *picture, const u8 *p, const u8 *end, u32 brightness)
++{
++    unsigned int i = 0;
++    while (i < SANAKA_PIXELS) {
++        if (end - p < 2)
++            return -1;
++        unsigned int run = p[0] | (p[1] << 8);
++        unsigned int n = run & 0x7fff;
++        p += 2;
++        if (!n || n > SANAKA_PIXELS - i)
++            return -1;
++        if (run & 0x8000) {
++            if (i < SANAKA_WIDTH)
++                return -1;
++            // Forward copying allows runs longer than one row.
++            while (n--) {
++                picture[i] = picture[i - SANAKA_WIDTH];
++                i++;
++            }
++        } else {
++            if (end - p < n * 3)
++                return -1;
++            while (n--) {
++                picture[i++] = ((p[0] * brightness) >> 8)
++                    | ((p[1] * brightness) & 0xff00)
++                    | (((p[2] * brightness) & 0xff00) << 8);
++                p += 3;
++            }
++        }
++    }
++    return 0;
++}
++
++u32 SnVideo VARLOW, SnBase VARLOW, SnDepth VARLOW;
++
++// Pack four BGR pixels into three aligned writes for Cirrus VBE 0x112.
++void
++sn_frame(void *fb, const void *source, u32 bytes)
++{
++    if (SnDepth != 24) {
++        iomemcpy(fb, source, bytes);
++        return;
++    }
++    const u32 *s = source;
++    volatile u32 *p = fb;
++    for (; bytes >= 16; bytes -= 16, s += 4, p += 3) {
++        p[0] = (s[0] & 0xffffff) | (s[1] << 24);
++        p[1] = ((s[1] >> 8) & 0xffff) | (s[2] << 16);
++        p[2] = ((s[2] >> 16) & 255) | (s[3] << 8);
++    }
++}
++
++static void
++sanaka_fade(u32 *picture, void *fb, const u8 *data, const u8 *end, int out)
++{
++    // Absolute deadlines avoid adding frame rendering time to the fade.
++    u32 start = timer_calc(0);
++    u32 duration = timer_calc(300) - start;
++    int i;
++    for (i = 1; i <= 18; i++) {
++        u32 deadline = start + (duration / 18) * i;
++        if (i < 18 && timer_check(deadline))
++            continue;
++        int t = (out ? 18-i : i) * 256 / 18;
++        sanaka_frame(picture, data, end, (t*t*(768-2*t)+32768)>>16);
++        while (!timer_check(deadline))
++            yield();
++        sn_frame(fb, picture, SANAKA_PIXELS * 4);
++    }
++}
++
++static int
++sn_video(struct vbe_info *info, struct vbe_mode_info *mode)
++{
++    memset(info, 0, sizeof(*info));
++    info->signature = VBE2_SIGNATURE;
++    struct bregs br;
++    memset(&br, 0, sizeof(br));
++    br.ax = 0x4f00;
++    br.di = FLATPTR_TO_OFFSET(info);
++    br.es = FLATPTR_TO_SEG(info);
++    call16_int10(&br);
++    if (br.ax != 0x4f || info->signature != VESA_SIGNATURE)
++        return -1;
++    int video = find_videomode(info, mode, SANAKA_WIDTH, 480, 32);
++    if (video < 0)
++        video = find_videomode(info, mode, SANAKA_WIDTH, 480, 24);
++    if (video < 0 || !mode->phys_base || mode->bytes_per_scanline != 80 * mode->bits_per_pixel
++        || mode->red_pos != 16 || mode->green_pos != 8 || mode->blue_pos)
++        return -1;
++    memset(&br, 0, sizeof(br));
++    br.ax = 0x4f02;
++    br.bx = video | VBE_MODE_LINEAR_FRAME_BUFFER;
++    call16_int10(&br);
++    if (br.ax != 0x4f)
++        return -1;
++    SnVideo = video;
++    SnBase = mode->phys_base;
++    SnDepth = mode->bits_per_pixel;
++    return video;
++}
++
++int
++sanaka_splash(void)
++{
++    const u32 *rom = (const u32 *)0xfffc0000;
++    if (rom[0] != 0x314b4e53 || !rom[1] || rom[1] > 65528)
++        return 0;
++    const u8 *data = (const u8 *)(rom + 2), *end = data + rom[1];
++    struct vbe_info *info = malloc_tmplow(sizeof(*info));
++    struct vbe_mode_info *mode = malloc_tmplow(sizeof(*mode));
++    u32 *picture = malloc_tmphigh(SANAKA_PIXELS * 4);
++    int key = 0;
++    if (!info || !mode || !picture || sanaka_frame(picture, data, end, 0))
++        goto done;
++    int video = sn_video(info, mode);
++    if (video < 0)
++        goto done;
++    void *fb = (void *)mode->phys_base;
++    dprintf(1, "Sanaka BIOS fade in, VBE %x\n", video);
++    if (inb(SN_PORT) == 0x53)
++        outb('~', SN_PORT);
++    sanaka_fade(picture, fb, data, end, 0);
++    int delay = romfile_loadint("opt/sanaka/hold", '5') - '0';
++    if (delay != 2 && delay != 8)
++        delay = 5;
++    u32 hold = timer_calc(delay*1000);
++    u32 idle = timer_calc(delay*1000-60);
++    while (!timer_check(hold)) {
++        int k = get_keystroke(0);
++        if (k == 0x3c || k == 0x86 || k == 1) {
++            key = k;
++            break;
++        }
++        if (timer_check(idle))
++            yield();
++        else
++            yield_toirq();
++    }
++    sanaka_fade(picture, fb, data, end, 1);
++    int scan;
++    while ((scan = get_keystroke(0)) >= 0)
++        if (scan == 0x3c || scan == 0x86 || scan == 1)
++            key = scan;
++    dprintf(1, "Sanaka BIOS fade complete, key %x\n", key);
++done:
++    free(picture);
++    free(mode);
++    free(info);
++    return key;
++}
++
+ static int BootsplashActive;
+ 
++int
++sn_display(struct sn_menu *m)
++{
++    struct vbe_info *info = malloc_tmplow(sizeof(*info));
++    struct vbe_mode_info *mode = malloc_tmplow(sizeof(*mode));
++    int result = -1;
++    if (info && mode && sn_video(info, mode) >= 0) {
++        m->fb = (void*)mode->phys_base;
++        result = 0;
++    }
++    free(info);
++    free(mode);
++    return result;
++}
++
++void
++sn_text(void)
++{
++    if (!SnConsole.base)
++        return;
++    SnConsole.base = NULL;
++    struct bregs br;
++    memset(&br, 0, sizeof(br));
++    br.ax = 3;
++    call16_int10(&br);
++}
++
+ void
+ enable_bootsplash(void)
+ {
+diff --git a/src/clock.c b/src/clock.c
+index e44e112..b4243ae 100644
+--- a/src/clock.c
++++ b/src/clock.c
+@@ -29,6 +29,42 @@ bcd2bin(u8 val)
+ 
+ u8 Century VARLOW;
+ 
++// POST uses a 24 hour, BCD RTC. Keep INT 1Ah and CMOS in sync, without
++// writing a time override to the VM configuration or to any disk.
++void
++sn_clock(int *fields, int apply)
++{
++    static const u8 reg[] = {9, 8, 7, 4, 2, 0};
++    if (rtc_updating())
++        return;
++    u8 mode = rtc_read(CMOS_STATUS_B);
++    int i;
++    if (!apply) {
++        do {
++            u8 sec = rtc_read(0);
++            for (i=0; i<6; ++i)
++                fields[i] = bcd2bin(rtc_read(reg[i]));
++            fields[0] += 100*bcd2bin(rtc_read(CMOS_CENTURY));
++            if (sec == rtc_read(0)) break;
++        } while (!rtc_updating());
++        return;
++    }
++    rtc_write(CMOS_STATUS_B, mode | RTC_B_SET);
++    for (i=0; i<6; ++i) {
++        int n = fields[i] % 100;
++        rtc_write(reg[i], (n/10)*16 + n%10);
++    }
++    int century = fields[0]/100;
++    Century = (century/10)*16 + century%10;
++    rtc_write(CMOS_CENTURY, Century);
++    int y = fields[0] - (fields[1] < 3);
++    static const u8 offset[] = {0,3,2,5,0,3,5,1,4,6,2,4};
++    rtc_write(CMOS_RTC_DAY_WEEK, 1+(y+y/4-y/100+y/400+offset[fields[1]-1]+fields[2])%7);
++    rtc_write(CMOS_STATUS_B, mode & ~RTC_B_SET);
++    SET_BDA(timer_counter, ticks_from_ms(((fields[3]*60+fields[4])*60+fields[5])*1000) % TICKS_PER_DAY);
++    dprintf(1, "Sanaka RTC %d-%d-%d %d:%d:%d\n", fields[0], fields[1], fields[2], fields[3], fields[4], fields[5]);
++}
++
+ void
+ clock_setup(void)
+ {
+diff --git a/src/fw/csm.c b/src/fw/csm.c
+index 579debd..d4215af 100644
+--- a/src/fw/csm.c
++++ b/src/fw/csm.c
+@@ -190,7 +190,7 @@ handle_csm_0002(struct bregs *regs)
+     clock_setup();
+     device_hardware_setup();
+     wait_threads();
+-    interactive_bootmenu();
++    interactive_bootmenu(0);
+ 
+     prepareboot();
+ 
+diff --git a/src/hw/ata.c b/src/hw/ata.c
+index f788ce7..fb04322 100644
+--- a/src/hw/ata.c
++++ b/src/hw/ata.c
+@@ -508,7 +508,8 @@ ata_readwrite(struct disk_op_s *op, int iswrite)
+ {
+     u64 lba = op->lba;
+ 
+-    int usepio = ata_try_dma(op, iswrite, DISK_SECTOR_SIZE);
++    // The Sanaka POST read benchmark runs in flat mode, before INT 13h.
++    int usepio = MODESEGMENT ? ata_try_dma(op, iswrite, DISK_SECTOR_SIZE) : -1;
+ 
+     struct ata_pio_command cmd;
+     memset(&cmd, 0, sizeof(cmd));
+diff --git a/src/hw/usb-hid.c b/src/hw/usb-hid.c
+index 29a110b..20557bf 100644
+--- a/src/hw/usb-hid.c
++++ b/src/hw/usb-hid.c
+@@ -21,6 +21,9 @@ struct pipe_node {
+ 
+ struct pipe_node *keyboards VARFSEG = NULL;
+ struct pipe_node *mice VARFSEG = NULL;
++struct pipe_node *tablet VARFSEG = NULL;
++u16 SnX VARLOW, SnY VARLOW;
++u8 SnActive VARLOW, SnButtons VARLOW, SnClick VARLOW;
+ 
+ static int
+ add_pipe_node(struct pipe_node **list
+@@ -160,10 +163,6 @@ usb_hid_setup(struct usbdevice_s *usbdev)
+     dprintf(2, "usb_hid_setup %p\n", usbdev->defpipe);
+ 
+     struct usb_interface_descriptor *iface = usbdev->iface;
+-    if (iface->bInterfaceSubClass != USB_INTERFACE_SUBCLASS_BOOT)
+-        // Doesn't support boot protocol.
+-        return -1;
+-
+     // Find intr in endpoint.
+     struct usb_endpoint_descriptor *epdesc = usb_find_desc(
+         usbdev, USB_ENDPOINT_XFER_INT, USB_DIR_IN);
+@@ -172,6 +171,16 @@ usb_hid_setup(struct usbdevice_s *usbdev)
+         return -1;
+     }
+ 
++    if (iface->bInterfaceSubClass != USB_INTERFACE_SUBCLASS_BOOT) {
++        // QEMU USB tablet: 74-byte HID report descriptor, buttons + LE16
++        // absolute X/Y + wheel. Never feed tablet packets to the PS/2 BIOS.
++        u8 *hid = (void*)(iface + 1);
++        if (!CONFIG_USB_MOUSE || tablet || usbdev->imax < sizeof(*iface)+9
++            || hid[0]!=9 || hid[1]!=0x21 || hid[6]!=0x22 || hid[7]!=74 || hid[8]
++            || epdesc->wMaxPacketSize != 8 || epdesc->bEndpointAddress != 0x81)
++            return -1;
++        return add_pipe_node(&tablet, usbdev, epdesc);
++    }
+     if (iface->bInterfaceProtocol == USB_INTERFACE_PROTOCOL_KEYBOARD)
+         return usb_kbd_setup(usbdev, epdesc);
+     if (iface->bInterfaceProtocol == USB_INTERFACE_PROTOCOL_MOUSE)
+@@ -473,6 +482,25 @@ usb_mouse_command(int command, u8 *param)
+     }
+ }
+ 
++void
++sn_tablet_poll(void)
++{
++    struct pipe_node *node = GET_GLOBAL(tablet);
++    if (!node || !GET_LOW(SnActive))
++        return;
++    u8 data[8];
++    int i;
++    for (i=0; i<16 && !usb_poll_intr(GET_GLOBALFLAT(node->pipe), data); i++) {
++        SET_LOW(SnX, ((data[1] | (data[2]<<8)) * 640u) >> 15);
++        SET_LOW(SnY, ((data[3] | (data[4]<<8)) * 480u) >> 15);
++        if ((data[0] & 1) && !(GET_LOW(SnButtons) & 1))
++            SET_LOW(SnClick, 1);
++        SET_LOW(SnButtons, data[0]);
++        if (GET_LOW(SnClick))
++            break;
++    }
++}
++
+ // Check for USB events pending - called periodically from timer interrupt.
+ void
+ usb_check_event(void)
+diff --git a/src/hw/usb-hid.h b/src/hw/usb-hid.h
+index fd7b8f8..4eecf90 100644
+--- a/src/hw/usb-hid.h
++++ b/src/hw/usb-hid.h
+@@ -9,6 +9,9 @@ int usb_kbd_command(int command, u8 *param);
+ int usb_mouse_active(void);
+ int usb_mouse_command(int command, u8 *param);
+ void usb_check_event(void);
++extern u16 SnX, SnY;
++extern u8 SnActive, SnButtons, SnClick;
++void sn_tablet_poll(void);
+ 
+ 
+ /****************************************************************
+diff --git a/src/hw/usb.c b/src/hw/usb.c
+index 409da8c..88930b7 100644
+--- a/src/hw/usb.c
++++ b/src/hw/usb.c
+@@ -382,7 +382,8 @@ configure_usb_device(struct usbdevice_s *usbdev)
+                     && (iface->bInterfaceProtocol == US_PR_BULK
+                         || iface->bInterfaceProtocol == US_PR_UAS))
+                 || (iface->bInterfaceClass == USB_CLASS_HID
+-                    && iface->bInterfaceSubClass == USB_INTERFACE_SUBCLASS_BOOT))
++                    && (iface->bInterfaceSubClass == USB_INTERFACE_SUBCLASS_BOOT
++                        || (!iface->bInterfaceSubClass && !iface->bInterfaceProtocol))))
+                 break;
+         }
+         iface = (void*)iface + iface->bLength;
+diff --git a/src/kbd.c b/src/kbd.c
+index 15e5ae7..155ba5f 100644
+--- a/src/kbd.c
++++ b/src/kbd.c
+@@ -251,6 +251,8 @@ handle_16(struct bregs *regs)
+ 
+     // XXX - set_leds should be called from irq handler
+     set_leds();
++    if (regs->ah == 1 && GET_LOW(SnActive))
++        sn_tablet_poll();
+ 
+     switch (regs->ah) {
+     case 0x00: handle_1600(regs); break;
+diff --git a/src/mouse.c b/src/mouse.c
+index b7ad7c6..c6ccc9d 100644
+--- a/src/mouse.c
++++ b/src/mouse.c
+@@ -323,6 +323,25 @@ process_mouse(u8 data)
+     u8 mouse_flags_1 = GET_EBDA(ebda_seg, mouse_flag1);
+     u8 mouse_flags_2 = GET_EBDA(ebda_seg, mouse_flag2);
+ 
++    if (GET_LOW(SnActive)) {
++        u8 idx = mouse_flags_1 % 3;
++        if (!idx && !(data & 8))
++            return;
++        SET_EBDA(ebda_seg, mouse_data[idx], data);
++        SET_EBDA(ebda_seg, mouse_flag1, (idx+1)%3);
++        if (idx == 2) {
++            u8 buttons = GET_EBDA(ebda_seg, mouse_data[0]);
++            int x = GET_LOW(SnX) + (s8)GET_EBDA(ebda_seg, mouse_data[1]);
++            int y = GET_LOW(SnY) - (s8)data;
++            SET_LOW(SnX, x < 0 ? 0 : x > 639 ? 639 : x);
++            SET_LOW(SnY, y < 0 ? 0 : y > 479 ? 479 : y);
++            if ((buttons & 1) && !(GET_LOW(SnButtons) & 1))
++                SET_LOW(SnClick, 1);
++            SET_LOW(SnButtons, buttons);
++        }
++        return;
++    }
++
+     if (! (mouse_flags_2 & 0x80))
+         // far call handler not installed
+         return;
+diff --git a/src/output.c b/src/output.c
+index 0184444..a55ebd9 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -18,6 +18,9 @@
+ #include "stacks.h" // call16_int
+ #include "string.h" // memset
+ #include "util.h" // ScreenAndDebug
++#include "menu.h"
++extern struct sn_console SnConsole;
++#define SN_ATLAS ((const void *)(SN_ADDR + 65536))
+ 
+ struct putcinfo {
+     void (*func)(struct putcinfo *info, char c);
+@@ -90,6 +93,10 @@ screenc(char c)
+ static void
+ screen_putc(struct putcinfo *action, char c)
+ {
++    if (!MODESEGMENT && SnConsole.base) {
++        sn_character(&SnConsole, SN_ATLAS, c);
++        return;
++    }
+     if (ScreenAndDebug)
+         debug_putc(&debuginfo, c);
+     if (c == '\n')
+@@ -317,6 +324,8 @@ bvprintf(struct putcinfo *action, const char *fmt, va_list args)
+             break;
+         case 's':
+             sarg = va_arg(args, const char *);
++            if (!MODESEGMENT && action == &screeninfo && SnConsole.base && sarg)
++                sarg = sn_translate(SN_ATLAS, sarg);
+             puts_cs(action, sarg);
+             break;
+         default:
+@@ -372,6 +381,15 @@ printf(const char *fmt, ...)
+     ASSERT32FLAT();
+     va_list args;
+     va_start(args, fmt);
++    if (SnConsole.base) {
++        if (ScreenAndDebug) {
++            va_list debug;
++            va_copy(debug, args);
++            bvprintf(&debuginfo, fmt, debug);
++            va_end(debug);
++        }
++        fmt = sn_translate(SN_ATLAS, fmt);
++    }
+     bvprintf(&screeninfo, fmt, args);
+     va_end(args);
+     if (ScreenAndDebug)
+diff --git a/src/post.c b/src/post.c
+index f93106a..89c446f 100644
+--- a/src/post.c
++++ b/src/post.c
+@@ -23,6 +23,7 @@
+ #include "string.h" // memset
+ #include "util.h" // kbd_init
+ #include "tcgbios.h" // tpm_*
++#include "x86.h"
+ 
+ 
+ /****************************************************************
+@@ -209,7 +210,6 @@ maininit(void)
+     // Run vga option rom
+     vgarom_setup();
+     sercon_setup();
+-    enable_vga_console();
+ 
+     // Do hardware initialization (if running synchronously)
+     if (!threads_during_optionroms()) {
+@@ -217,11 +217,19 @@ maininit(void)
+         wait_threads();
+     }
+ 
++    // Keyboard and VGA are ready. Keep the text console and other option
++    // ROMs off screen until the firmware has finished its splash.
++    int splashkey = sanaka_splash();
++    if (splashkey != 0x3c && splashkey != 0x86)
++        enable_vga_console();
++
+     // Run option roms
+     optionrom_setup();
+ 
+     // Allow user to modify overall boot order.
+-    interactive_bootmenu();
++    interactive_bootmenu(splashkey);
++    if (inb(0x50c) == 0x53)
++        outb('!', 0x50c);
+     wait_threads();
+ 
+     // Prepare for boot.
+diff --git a/src/util.h b/src/util.h
+index aff8e88..66b672a 100644
+--- a/src/util.h
++++ b/src/util.h
+@@ -25,7 +25,7 @@ void boot_add_floppy(struct drive_s *drive_g, const char *desc, int prio);
+ void boot_add_hd(struct drive_s *drive_g, const char *desc, int prio);
+ void boot_add_cd(struct drive_s *drive_g, const char *desc, int prio);
+ void boot_add_cbfs(void *data, const char *desc, int prio);
+-void interactive_bootmenu(void);
++void interactive_bootmenu(int splashkey);
+ void bcv_prepboot(void);
+ u8 is_bootprio_strict(void);
+ struct pci_device;
+@@ -50,6 +50,7 @@ int boot_lchs_find_ata_device(struct pci_device *pci, int chanid, int slave,
+ 
+ // bootsplash.c
+ void enable_vga_console(void);
++int sanaka_splash(void);
+ void enable_bootsplash(void);
+ void disable_bootsplash(void);
+ 
+@@ -64,6 +65,7 @@ char *cdrom_media_info(struct drive_s *drive_g);
+ 
+ // clock.c
+ void clock_setup(void);
++void sn_clock(int *fields, int apply);
+ void handle_1583(struct bregs *regs);
+ void clock_poll_irq(void);
+ u32 irqtimer_calc_ticks(u32 count);

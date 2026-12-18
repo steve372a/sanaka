@@ -4,6 +4,7 @@ const path = require('path');
 const { pathToFileURL } = require('node:url');
 const { parse: parseToml, stringify: stringifyToml } = require('smol-toml');
 const { DiskImageService } = require('./runtime/DiskImageService');
+const diskWorkspace = require('./runtime/DiskWorkspace');
 const { ExportService } = require('./runtime/ExportService');
 const { RuntimeManager } = require('./runtime/RuntimeManager');
 const { UpdateService } = require('./runtime/UpdateService');
@@ -105,7 +106,13 @@ function emitToRenderer(channel, payload) {
   }
 }
 
+const fileTransfers=require('./runtime/FileTransfer');
+const sharedDirectory = require('./runtime/SharedDirectory');
 function emitRuntimeEvent(payload) {
+  if(['machine-error','machine-stopped'].includes(payload.type)){
+    sharedDirectory.stop(payload.machineId,true).catch(error=>dialog.showErrorBox('Sanaka 文件共享',error.message));
+    fileTransfers.stop(payload.machineId);
+  }
   emitToRenderer('runtime:event', payload);
 }
 
@@ -572,7 +579,21 @@ async function openAllowedMachinePath({ allowedExtensions, title }) {
 }
 
 async function openSakaByPath(filePath) {
-  return resolveOpenedConfig(filePath);
+  const opened = await resolveOpenedConfig(filePath);
+  if (opened) await registerMachineImages(opened.path, opened.content, opened.legacySingleFile);
+  return opened;
+}
+
+const imageFolders = new Set();
+async function registerMachineImages(bundlePath, content, single = false) {
+  let machine;
+  try { machine = parseToml(content); } catch { return; }
+  if (machine.kind === 'template') return;
+  const root = single ? path.dirname(bundlePath) : bundlePath;
+  if (!single) imageFolders.add(path.resolve(root));
+  for (const disk of Array.isArray(machine.disks) ? machine.disks : []) {
+    if (typeof disk?.path === 'string' && disk.path) await diskWorkspace.register(path.resolve(root, disk.path));
+  }
 }
 
 async function resolveSaveTarget(targetPath) {
@@ -637,7 +658,40 @@ async function resolveSaveTarget(targetPath) {
   };
 }
 
-async function createMachineBundleAtDefaultLocation(payload) {
+const draftFolders = new Map();
+async function draftFolder(id) {
+  if (typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) throw new Error('无效的虚拟机编号');
+  if (!draftFolders.has(id)) {
+    const root = await resolveDefaultMachineDirectory();
+    await fs.mkdir(root, { recursive: true });
+    if (!draftFolders.has(id)) draftFolders.set(id, fs.mkdtemp(path.join(root, '.sanaka-draft-')));
+  }
+  const folder = await draftFolders.get(id);
+  imageFolders.add(folder);
+  return folder;
+}
+
+async function saveStagedImages(id, target, content) {
+  const staged = await draftFolders.get(id);
+  if (!staged) return false;
+  if (target.legacySingleFile || await filePathExists(target.bundlePath)) throw new Error('请选择新的虚拟机目录，以免覆盖已有镜像。');
+  await fs.mkdir(toBundleDisksPath(staged), {recursive:true});
+  await fs.writeFile(path.join(staged, MACHINE_CONFIG_FILE), content, 'utf8');
+  try {
+    await fs.rename(staged, target.bundlePath);
+  } catch (error) {
+    if (error.code !== 'EXDEV') throw error;
+    const temp = await fs.mkdtemp(path.join(path.dirname(target.bundlePath), '.sanaka-transfer-'));
+    await fs.cp(staged, temp, {recursive:true,force:false,errorOnExist:true});
+    await fs.rename(temp, target.bundlePath);
+  }
+  draftFolders.delete(id);
+  imageFolders.delete(staged);
+  await registerMachineImages(target.bundlePath,content);
+  return true;
+}
+
+async function createMachineBundleAtDefaultLocation(payload, desktop = false) {
   const rootDirectory = await resolveDefaultMachineDirectory();
   const directoryName = buildBundleDirectoryName(payload.machineName, payload.fallbackName);
   const resolved = await ensureUniqueBundlePath(rootDirectory, directoryName);
@@ -645,9 +699,12 @@ async function createMachineBundleAtDefaultLocation(payload) {
   const configPath = path.join(bundlePath, MACHINE_CONFIG_FILE);
   const content = resolved.machineName === payload.machineName ? payload.content : replaceTomlTitle(payload.content, resolved.machineName);
 
-  await fs.mkdir(bundlePath, { recursive: true });
-  await fs.mkdir(toBundleDisksPath(bundlePath), { recursive: true });
-  await fs.writeFile(configPath, content, 'utf8');
+  if (!desktop || !await saveStagedImages(payload.fallbackName, {bundlePath}, content)) {
+    await fs.mkdir(bundlePath, { recursive: true });
+    await fs.mkdir(toBundleDisksPath(bundlePath), { recursive: true });
+    await fs.writeFile(configPath, content, 'utf8');
+    if (desktop) await registerMachineImages(bundlePath,content);
+  }
 
   return {
     path: bundlePath,
@@ -671,10 +728,13 @@ function createWindow() {
     minWidth,
     minHeight,
     backgroundColor: process.platform === 'darwin' ? '#00000000' : '#f7f3fa',
+    ...(process.platform === 'win32' ? {
+      frame: false, autoHideMenuBar: true
+    } : {}),
     vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
     visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
     icon: appIcon || APP_ICON_PATH,
-    titleBarStyle: 'hiddenInset',
+    titleBarStyle: process.platform === 'win32' ? 'hidden' : 'hiddenInset',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -683,6 +743,13 @@ function createWindow() {
     }
   });
 
+  if (process.platform === 'win32') {
+    const win = mainWindow;
+    win.setMenuBarVisibility(false);
+    const sendWindowState = () => win.webContents.send('window:maximized', win.isMaximized());
+    win.on('maximize', sendWindowState);
+    win.on('unmaximize', sendWindowState);
+  }
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     mainWindow.loadURL(devServerUrl);
@@ -699,6 +766,7 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    diskWorkspace.close();
     console.error('[render-process-gone]', details);
   });
 
@@ -786,7 +854,15 @@ function getRuntimeManager() {
   if (!runtimeManager) {
     runtimeManager = new RuntimeManager({
       app,
+      startPublicVnc: (machine, target) => require('./runtime/PublicVnc').listen(app, safeStorage, machine, target),
       emitEvent: emitRuntimeEvent,
+      prepareFiles: (machine, dir) => fileTransfers.prepare(machine, dir, app, (info) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        const p = info.progress;
+        mainWindow.setProgressBar(!p ? -1 : p.total ? Math.min(0.99, p.done / p.total) : 2);
+        mainWindow.webContents.send('sanaka:files', info);
+      }, process.platform !== 'win32'),
+      updateFileClipboard: fileTransfers.updateClipboard,
       loadSettings: () => readEffectiveSettings(),
       readClipboardText: () => clipboard.readText(),
       writeClipboardText: (text) => clipboard.writeText(String(text || ''))
@@ -827,7 +903,7 @@ const ipcHandlers = {
     return selectedPath ? openSakaByPath(selectedPath) : null;
   },
   async createMachineBundle(_event, payload) {
-    return createMachineBundleAtDefaultLocation(payload);
+    return createMachineBundleAtDefaultLocation(payload, Boolean(_event));
   },
   async readSaka(_event, filePath) {
     try {
@@ -866,6 +942,9 @@ const ipcHandlers = {
     const normalizedSelection = process.platform === 'darwin' ? result.filePath.replace(/\.svm$/i, '') : result.filePath.replace(/\.saka$/i, '');
     const targetPath = process.platform === 'darwin' && !normalizedSelection.toLowerCase().endsWith('.saka') ? `${normalizedSelection}.saka` : normalizedSelection;
     const resolved = await resolveSaveTarget(targetPath);
+    if (_event && draftFolders.size && await saveStagedImages(parseToml(payload.content).id, resolved, payload.content)) {
+      return { path: resolved.bundlePath, configPath: resolved.configPath };
+    }
     if (resolved.legacySingleFile) {
       await fs.mkdir(path.dirname(resolved.configPath), { recursive: true });
     } else {
@@ -940,13 +1019,16 @@ const ipcHandlers = {
         { name: 'All Files', extensions: ['*'] }
       ]
     });
+    if (selectedPath) await diskWorkspace.register(selectedPath);
     return selectedPath ? { path: selectedPath } : null;
   },
   async getDiskInfo(_event, imagePath) {
     return getDiskImageService().getInfo(imagePath);
   },
   async createDisk(_event, request) {
-    return getDiskImageService().create(request || {});
+    const result = await getDiskImageService().create(request || {});
+    if (result.ok && result.path) await diskWorkspace.register(result.path);
+    return result;
   },
   async prepareManagedDisk(_event, request) {
     if (!request?.bundlePath) {
@@ -961,6 +1043,7 @@ const ipcHandlers = {
     if (!result.ok || !result.path) {
       return result;
     }
+    await diskWorkspace.register(result.path);
     return {
       ...result,
       relativePath: path.posix.join(MACHINE_DISKS_DIRECTORY, path.basename(result.path))
@@ -970,13 +1053,19 @@ const ipcHandlers = {
     return getDiskImageService().resize(request || {});
   },
   async convertDisk(_event, request) {
-    return getDiskImageService().convert(request || {});
+    const result = await getDiskImageService().convert(request || {});
+    if (result.ok && result.path) await diskWorkspace.register(result.path);
+    return result;
   },
   async reclaimDiskSpace(_event, imagePath) {
     return getDiskImageService().reclaimSpace(imagePath);
   },
   async listLocalImages(_event, bundlePath) {
-    return getDiskImageService().listLocalImages(bundlePath);
+    const result = await getDiskImageService().listLocalImages(bundlePath);
+    if (bundlePath && imageFolders.has(path.resolve(bundlePath))) {
+      await Promise.all(result.images.map(image => diskWorkspace.register(path.resolve(bundlePath,image.path))));
+    }
+    return result;
   },
   async pickIso() {
     const selectedPath = await openFileByDialog({
@@ -1276,8 +1365,11 @@ const ipcHandlers = {
   async forceStopMachine(_event, machineId) {
     return getRuntimeManager().forceStopMachine(machineId);
   },
+  async snapshot(_event, payload) {
+    return getRuntimeManager().snapshot(payload || {});
+  },
   async resetMachine(_event, payload) {
-    return getRuntimeManager().resetMachine(payload?.machineId, payload?.mode);
+    return getRuntimeManager().resetMachine(payload?.machineId, payload?.mode, payload?.bootMenu);
   },
   async changeMedia(_event, payload) {
     return getRuntimeManager().changeMedia(payload?.machineId, payload?.isoPath, payload?.drive);
@@ -1508,6 +1600,7 @@ const webInvokeHandlers = {
     ),
     stopMachine: async (machineId) => toWebRuntimeResult(await ipcHandlers.stopMachine(undefined, machineId)),
     forceStopMachine: async (machineId) => toWebRuntimeResult(await ipcHandlers.forceStopMachine(undefined, machineId)),
+    snapshot: async (payload) => ipcHandlers.snapshot(undefined, payload),
     resetMachine: async (payload) => toWebRuntimeResult(await ipcHandlers.resetMachine(undefined, payload)),
     changeMedia: async (payload) => {
       const state = await ipcHandlers.getMachineState(undefined, payload?.machineId);
@@ -1608,7 +1701,35 @@ app.on('second-instance', (_event, argv) => {
   revealMainWindow();
 });
 
+const remote = new (require('./runtime/RemoteService').RemoteService)({
+  emit: data => emitToRenderer('sanaka:stream',data),
+  approve: async ip => (await dialog.showMessageBox(mainWindow, {
+    type:'question', buttons:['拒绝','允许连接'], defaultId:0, cancelId:0,
+    message:`允许 ${ip} 远程控制 Sanaka 吗？`,
+    detail:'对方可查看和控制虚拟机、开关机、修改硬件、管理和恢复快照、挂载增强光盘及管理共享盘。新增共享目录须在本机选择。仅允许你认识的设备。'
+  })).response===1,
+  command: q => remoteMachines(q)
+});
+let remoteMachines;
 app.whenReady().then(() => {
+  remoteMachines = require('./runtime/RemoteMachines').machines(ipcHandlers,getRuntimeManager(),
+    q => sharedDirectory.folder(q,app,dialog,mainWindow,getRuntimeManager()));
+  ipcMain.on('window:caption', (event, action) => {
+    if (process.platform !== 'win32' || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    switch (action) {
+      case 'state': event.sender.send('window:maximized', mainWindow.isMaximized()); break;
+      case 'close': mainWindow.close(); break;
+      case 'minimize': mainWindow.minimize(); break;
+      case 'zoom': mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize(); break;
+      case 'menu': Menu.getApplicationMenu()?.items[0]?.submenu?.popup({ window: mainWindow, x: 10, y: 36 }); break;
+    }
+  });
+  ipcMain.handle('sanaka:link',async (event,q)=>{
+    if(event.sender!==mainWindow?.webContents || event.senderFrame!==event.sender.mainFrame)throw Error('无权限');
+    if(q.action.startsWith('files'))return fileTransfers.request(q,app,getRuntimeManager());
+    if(q.action.startsWith('share'))return sharedDirectory.folder(q,app,dialog,mainWindow,getRuntimeManager());
+    return remote.request(q);
+  });
   const appIcon = getAppIcon();
   if (process.platform === 'darwin' && appIcon) {
     app.dock.setIcon(appIcon);
@@ -1645,6 +1766,9 @@ app.whenReady().then(() => {
   ipcMain.handle('disks:get-info', ipcHandlers.getDiskInfo);
   ipcMain.handle('disks:create', ipcHandlers.createDisk);
   ipcMain.handle('disks:prepare-managed', ipcHandlers.prepareManagedDisk);
+  ipcMain.handle('disks:draft-folder', (_event, id) => draftFolder(id));
+  ipcMain.handle('disks:workspace', diskWorkspace.handler({app,dialog,shell,manager:getRuntimeManager,icon:getAppIcon}));
+  ipcMain.handle('disks:close-workspace', () => diskWorkspace.close());
   ipcMain.handle('disks:resize', ipcHandlers.resizeDisk);
   ipcMain.handle('disks:convert', ipcHandlers.convertDisk);
   ipcMain.handle('disks:reclaim-space', ipcHandlers.reclaimDiskSpace);
@@ -1690,8 +1814,13 @@ app.whenReady().then(() => {
   ipcMain.handle('runtime:normalize-custom-qemu-args', ipcHandlers.normalizeCustomQemuArgs);
   ipcMain.handle('runtime:preview-machine-command', ipcHandlers.previewMachineCommand);
   ipcMain.handle('runtime:start-machine', ipcHandlers.startMachine);
+  ipcMain.handle('runtime:seal-vnc', (event, id, config, password) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw Error('无权限');
+    return require('./runtime/PublicVnc').seal(safeStorage, id, config, password);
+  });
   ipcMain.handle('runtime:stop-machine', ipcHandlers.stopMachine);
   ipcMain.handle('runtime:force-stop-machine', ipcHandlers.forceStopMachine);
+  ipcMain.handle('runtime:snapshot', ipcHandlers.snapshot);
   ipcMain.handle('runtime:reset-machine', ipcHandlers.resetMachine);
   ipcMain.handle('runtime:change-media', ipcHandlers.changeMedia);
   ipcMain.handle('runtime:mount-bundled-testnet-iso', ipcHandlers.mountBundledTestNetIso);
@@ -1718,7 +1847,21 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', async () => {
+let flushingUsb = false;
+app.on('before-quit', async event => {
+  if (sharedDirectory.pending()) {
+    event.preventDefault();
+    if (flushingUsb) return;
+    flushingUsb = true;
+    try {
+      await runtimeManager?.dispose().catch(() => null);
+      await sharedDirectory.stopAll();
+    } finally { flushingUsb = false; app.quit(); }
+    return;
+  }
+  diskWorkspace.close();
+  fileTransfers.stopAll();
+  remote.stop();remote.stream?.destroy();
   if (updateService) {
     updateService.dispose();
   }

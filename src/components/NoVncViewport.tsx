@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import RFB from '@novnc/novnc';
 import { useT } from '../hooks/useT';
+import './console-input.css';
 
 export type NoVncScaleMode = 'native' | 'fit' | 'stretch';
 export type NoVncInputMode = 'touch' | 'mouse';
@@ -14,7 +15,10 @@ export type DisplayConnectionState =
   | 'unavailable';
 
 export interface NoVncViewportHandle {
+  focus: () => void;
   sendText: (text: string) => void;
+  sendKey:(sym:number)=>void;
+  paste:()=>void;
 }
 
 export interface NoVncCredentials {
@@ -23,9 +27,19 @@ export interface NoVncCredentials {
 
 type InternalRfb = RFB & {
   _sendMouse?: (x: number, y: number, mask: number) => void;
+  _updateCursor?: (rgba: Uint8Array, hotX: number, hotY: number, width: number, height: number) => void;
   showDotCursor?: boolean;
   dragViewport?: boolean;
 };
+
+function canFocusDisplay(target: HTMLElement) {
+  const current = document.activeElement;
+  if (!target.isConnected || document.querySelector('dialog[open], [aria-modal="true"], .modal-backdrop--visible, .console-dropdown__menu')) return false;
+  return !current || current === document.body || current === document.documentElement || target.contains(current) ||
+    (current.matches('button') && !!target.closest('.page--console')?.querySelector('.console-topbar')?.contains(current));
+}
+
+type CursorShape = { hotX: number; hotY: number; image: ImageData };
 
 const LEFT_BUTTON_MASK = 1 << 0;
 const RIGHT_BUTTON_MASK = 1 << 2;
@@ -57,6 +71,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
   onSecurityFailure?: () => void;
   scaleMode?: NoVncScaleMode;
   inputMode?: NoVncInputMode;
+  toolsConnected?: boolean;
 }>(function NoVncViewportInner({
   websocketPort,
   websocketUrl,
@@ -71,12 +86,16 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
   onCredentialsRequired,
   onSecurityFailure,
   scaleMode = 'fit',
-  inputMode = 'touch'
+  inputMode = 'touch',
+  toolsConnected = false
 }, ref) {
   const t = useT();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const gestureLayerRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<RFB | null>(null);
+  const [shape, setShape] = useState<CursorShape | null>(null);
+  const cursorCanvas = useRef<HTMLCanvasElement>(null);
+  const pendingBootKey = useRef<{ code: string; sym: number; time: number } | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const originalAbsRef = useRef<{ x?: (x: number) => number; y?: (y: number) => number }>({});
   const reconnectTimerRef = useRef<number | null>(null);
@@ -115,6 +134,10 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     visible: false,
     dragging: false
   });
+
+  useEffect(() => {
+    if (shape && inputMode === 'mouse') cursorCanvas.current?.getContext('2d')?.putImageData(shape.image, 0, 0);
+  }, [shape, inputMode]);
 
   function scheduleCursorRender() {
     if (renderFrameRef.current != null) {
@@ -342,6 +365,43 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     return `${protocol}//${window.location.host}/api/novnc?port=${encodeURIComponent(String(websocketPort))}`;
   }, [websocketPort, websocketUrl]);
 
+  useEffect(() => {
+    if (!active || !machineRunning || !url) return;
+    // Handle only unmodified boot keys before RFB can receive keyboard events,
+    // or after focus moved to the toolbar. The focused canvas handles its own keys.
+    const bootKey = (event: KeyboardEvent) => {
+      const target = mountRef.current;
+      const code = event.code || event.key;
+      if (!target || (code !== 'F2' && code !== 'F12') || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !canFocusDisplay(target)) return;
+      if (connectionState === 'connected' && event.target instanceof Node && target.contains(event.target)) return;
+      if (connectionState === 'unavailable') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const sym = code === 'F2' ? 0xffbf : 0xffc9;
+      if (connectionState === 'connected') {
+        rfbRef.current?.focus({ preventScroll: true });
+        rfbRef.current?.sendKey(sym, code);
+      } else pendingBootKey.current = { code, sym, time: performance.now() };
+    };
+    const regainFocus = () => {
+      const target = mountRef.current;
+      if (target && connectionState === 'connected' && document.activeElement === document.body && canFocusDisplay(target)) {
+        rfbRef.current?.focus({ preventScroll: true });
+      }
+    };
+    const cancelPending = () => { pendingBootKey.current = null; };
+    window.addEventListener('keydown', bootKey, true);
+    window.addEventListener('focus', regainFocus);
+    window.addEventListener('blur', cancelPending);
+    return () => {
+      window.removeEventListener('keydown', bootKey, true);
+      window.removeEventListener('focus', regainFocus);
+      window.removeEventListener('blur', cancelPending);
+    };
+  }, [active, machineRunning, url, connectionState]);
+
   function applyViewportScale(rfb: RFB) {
     const target = mountRef.current;
     if (!target) return;
@@ -439,6 +499,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
 
   useEffect(() => {
     setConnectionAttempt(0);
+    pendingBootKey.current = null;
     setDisplayReady(false);
     reconnectStartedAtRef.current = null;
 
@@ -487,6 +548,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
       reconnectTimerRef.current = null;
     }
     target.replaceChildren();
+    setShape(null);
     setConnectionState(connectionAttempt > 0 ? 'reconnecting' : 'connecting');
 
     let rfb: RFB;
@@ -509,6 +571,16 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     rfb.qualityLevel = 6;
     rfb.compressionLevel = 2;
     rfbRef.current = rfb;
+    // noVNC renders hardware cursors locally but exposes no cursor-shape event.
+    // Mirror only the shape for the touch trackpad, preserving its native path.
+    const client = rfb as InternalRfb;
+    const update = client._updateCursor?.bind(client);
+    if (update) client._updateCursor = (rgba, hotX, hotY, width, height) => {
+      update(rgba, hotX, hotY, width, height);
+      if (disposed) return;
+      const visible = width > 0 && height > 0 && rgba.some((value, i) => i % 4 === 3 && value !== 0);
+      setShape(visible ? { hotX, hotY, image: new ImageData(new Uint8ClampedArray(rgba), width, height) } : null);
+    };
 
     const handleConnect = () => {
       if (disposed) return;
@@ -516,6 +588,12 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
       applyViewportScale(rfb);
       syncInputModeState();
       setConnectionState('connected');
+      const pending = pendingBootKey.current;
+      pendingBootKey.current = null;
+      if (canFocusDisplay(target)) {
+        rfb.focus({ preventScroll: true });
+        if (pending && performance.now() - pending.time < 2000) rfb.sendKey(pending.sym, pending.code);
+      }
     };
 
     const handleDisconnect = (event: Event) => {
@@ -631,6 +709,14 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
 
   // Expose sendText method via ref
   useImperativeHandle(ref, () => ({
+    focus: () => {
+      if (mountRef.current && canFocusDisplay(mountRef.current)) rfbRef.current?.focus({ preventScroll: true });
+    },
+    sendKey:sym=>rfbRef.current?.sendKey(sym),
+    paste:()=>{
+      const r=rfbRef.current;if(!r)return;
+      r.sendKey(0xffe3,'ControlLeft',true);r.sendKey(0x76,'KeyV');r.sendKey(0xffe3,'ControlLeft',false);
+    },
     sendText: (text: string) => {
       const rfb = rfbRef.current;
       if (!rfb) return;
@@ -820,8 +906,9 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
       <div
         ref={mountRef}
         className={[
-          'novnc-viewport__mount',
-          inputMode === 'mouse' ? 'novnc-viewport__mount--mouse' : ''
+          'sanaka-display',
+          shape ? 'sanaka-display--shape' : toolsConnected ? 'sanaka-display--tools' : '',
+          inputMode === 'mouse' ? 'sanaka-display--trackpad' : ''
         ].filter(Boolean).join(' ')}
       />
       <div
@@ -841,16 +928,20 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
           finishPointerGesture(true);
         }}
       >
+        {inputMode === 'mouse' && shape ? <canvas ref={cursorCanvas} aria-hidden="true"
+          width={shape.image.width} height={shape.image.height} className="sanaka-pointer"
+          style={{ transform: `translate(${cursorView.x - shape.hotX}px, ${cursorView.y - shape.hotY}px)` }} /> :
         <div
           className={[
             'novnc-viewport__cursor',
+            toolsConnected ? 'sanaka-pointer--arrow' : '',
             cursorView.visible ? 'novnc-viewport__cursor--visible' : '',
             cursorView.dragging ? 'novnc-viewport__cursor--dragging' : ''
           ].filter(Boolean).join(' ')}
           style={{
             transform: `translate(${cursorView.x}px, ${cursorView.y}px)`
           }}
-        />
+        />}
       </div>
       {connectionState !== 'connected' && (
         <div className="novnc-viewport__overlay" data-state={connectionState}>

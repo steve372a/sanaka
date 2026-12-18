@@ -39,7 +39,5 @@
 
 ## 写作风格
 
-- 每个任务开始前执行 `shuorenhua` skill。
-- 如果会话未注入该 skill，读取 `/Users/steve372dzudo/.agents/skills/shuorenhua/SKILL.md`。
 - 沟通保留事实和术语，少套话、少表演、少模板腔。
 - 代码、日志、命令、配置、协议字段和报错原文不做文案化改写。

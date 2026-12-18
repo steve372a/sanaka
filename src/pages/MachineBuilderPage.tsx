@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { DiskInterface, SakaMachine } from '../domain/schemas';
 import { SectionCard, StatusChip } from '../components/Field';
+import { GpuCompatibility } from '../android/GpuCompatibility';
+import { EnhancementsGuide } from '../components/EnhancementsGuide';
+import { VncSettings } from '../components/VncSettings';
 import { MaterialSelect } from '../components/MaterialSelect';
 import { DiskImageManager } from '../components/DiskImageManager';
 import { Checkbox } from '../components/Checkbox';
@@ -144,6 +147,12 @@ const customArchOptions = [
   value: SakaMachine['system']['arch'];
   label: string;
 }>;
+const cpuPresets: Partial<Record<SakaMachine['system']['arch'], string[]>> = {
+  x86_64: ['max', 'qemu64', 'core2duo', 'Penryn', 'Nehalem', 'SandyBridge', 'IvyBridge', 'Haswell', 'Broadwell', 'Skylake-Client', 'EPYC'],
+  i386: ['max', 'qemu32', '486', 'pentium', 'pentium2', 'pentium3', 'coreduo', 'core2duo'],
+  aarch64: ['max', 'cortex-a53', 'cortex-a57', 'cortex-a72'],
+  arm: ['cortex-a7', 'cortex-a15']
+};
 const x86MachineTypeOptions = [
   { value: 'pc-q35-11.0', label: 'pc-q35-11.0' },
   { value: 'pc-q35-10.2', label: 'pc-q35-10.2' },
@@ -350,7 +359,7 @@ function linuxArchDefaults(arch: SakaMachine['system']['arch']) {
     return {
       machineType: 'virt',
       accelerator: 'tcg' as SakaMachine['system']['accelerator'],
-      soundCard: 'sb16',
+      soundCard: 'intel-hda',
       gpu: 'virtio-gpu-pci',
       networkEnabled: true,
       networkCard: 'virtio-net-pci',
@@ -372,7 +381,7 @@ function linuxArchDefaults(arch: SakaMachine['system']['arch']) {
     return {
       machineType: 'mac99',
       accelerator: 'tcg' as SakaMachine['system']['accelerator'],
-      soundCard: 'sb16',
+      soundCard: 'none',
       gpu: 'std',
       networkEnabled: true,
       networkCard: 'rtl8139',
@@ -431,6 +440,9 @@ function networkCardOptionsForMachine(machine: SakaMachine) {
 }
 
 function diskInterfaceOptionsForMachine(machine: SakaMachine) {
+  if (machine.template.key === 'win7' && machine.system.arch === 'x86_64') {
+    return diskInterfaceOptions.map((item) => item.value === 'scsi' ? { ...item, label: 'SCSI (LSI SAS 1068)' } : item);
+  }
   if (machine.system.arch === 'aarch64' || machine.system.arch === 'arm' || machine.system.arch === 'riscv64' || machine.system.arch === 'ppc64') {
     return [
       { value: 'scsi', label: 'SCSI (兼容性)' },
@@ -446,13 +458,16 @@ function diskInterfaceOptionsForMachine(machine: SakaMachine) {
   return diskInterfaceOptions;
 }
 
-function supportsUefiForMachine(machine: SakaMachine) {
-  return (machine.system.arch === 'x86_64' && machine.template.key !== 'win98') ||
+function supportsUefiForMachine(machine: SakaMachine, android = false) {
+  if (android && ['aarch64','arm','riscv64'].includes(machine.system.arch)) {
+    return /^virt(?:-[0-9.]+)?$/.test(machine.system.machine_type);
+  }
+  return (['i386','x86_64'].includes(machine.system.arch) && /^(pc(-.*)?|q35)$/.test(machine.system.machine_type)) ||
     (machine.system.arch === 'aarch64' && machine.system.machine_type === 'virt');
 }
 
 export function defaultDiskInterfaceForMachine(machine: SakaMachine): DiskInterface {
-  if (machine.template.key === 'custom') {
+  if (machine.template.key === 'custom' || machine.template.key === 'win7') {
     return 'sata';
   }
   if (machine.template.key === 'linux') {
@@ -475,11 +490,16 @@ export function MachineBuilderPage() {
   const [isDiskManagerOpen, setIsDiskManagerOpen] = useState(false);
   const [webFilePicker, setWebFilePicker] = useState<'iso' | 'firmware-code' | 'firmware-vars' | null>(null);
   const [architectureNoticeVisible, setArchitectureNoticeVisible] = useState(false);
+  const [customCpuFor, setCustomCpuFor] = useState<string | null>(null);
   const [showFloatingSave, setShowFloatingSave] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
-  const requestedTemplate = params.get('template') || 'win11';
+  const requestedKey = params.get('template') || 'win11';
+  const requestedTemplate = templates.some(t => t.key === requestedKey && !t.enabled)
+    ? templates.find(t => t.enabled)?.key || requestedKey : requestedKey;
   const freshToken = params.get('fresh');
   const shouldCreateFresh = freshToken !== null;
+  const androidHost = Boolean(window.SanakaNative);
+  const [builderDialog, setBuilderDialog] = useState<'gpu' | 'enhancements' | null>(null);
   const hostArch = runtimeEnvironment?.arch || appMeta?.arch || null;
 
   const showArchWarning = useMemo(() => {
@@ -508,7 +528,27 @@ export function MachineBuilderPage() {
 
   const isTitleEmpty = !draft?.machine?.title?.trim();
 
-  const isSaveDisabled = isTitleEmpty;
+  const cpuModel = draft?.machine.system.cpu_model ?? '';
+  const invalidCpu = /^[-,]|^help$|^[^,]*\s/i.test(cpuModel.trim());
+  const system = draft?.machine.system;
+  // Keep intermediate input (including an empty field) out of the launch configuration.
+  const [coreText, setCoreText] = useState<string>();
+  const [ramText, setRamText] = useState<string>();
+  useEffect(() => { setCoreText(undefined); setRamText(undefined); }, [draft?.machine.id,system?.arch]);
+  const cores = coreText ?? String(system?.cpu_cores ?? '');
+  const ram = ramText ?? String(system?.memory_mib ?? '');
+  const validNumber = (raw:string, min:number, max:number) => /^\d+$/.test(raw) && Number(raw)>=min && Number(raw)<=max;
+  const invalidRam = !validNumber(ram,64,262144);
+  const invalidCores = !validNumber(cores,1,64);
+  function editNumber(field:'cpu_cores'|'memory_mib', raw:string) {
+    const cpu=field==='cpu_cores';
+    (cpu ? setCoreText : setRamText)(raw);
+    if (validNumber(raw,cpu?1:64,cpu?64:262144)) {
+      updateDraft(current => ({...current,system:{...current.system,[field]:Number(raw)}}));
+    }
+  }
+  const [vncPending, setVncPending] = useState(false);
+  const isSaveDisabled = isTitleEmpty || invalidCpu || invalidRam || invalidCores || vncPending;
 
   const openWebFilePicker = (target: 'iso' | 'firmware-code' | 'firmware-vars', currentValue: string) => {
     if (isExternalWebResource(currentValue)) {
@@ -583,11 +623,14 @@ export function MachineBuilderPage() {
     }
     return fallbackMachineTypeOptions;
   }, [isCustomTemplate, machine?.system.arch]);
+  const usesVmvga = machine?.display.gpu === 'vmvga';
+  const whpx3d = runtimeEnvironment?.platform === 'win32' && runtimeEnvironment.binaries.vmvga?.whpx;
+  const canUseVmvga = ['x86_64','i386'].includes(machine?.system.arch ?? '') && runtimeEnvironment?.binaries?.vmvga?.found;
   const acceleratorOptions = getSupportedAccelerators({
     hostArch,
     guestArch: machine?.system.arch,
     availableAccelerators: runtimeEnvironment?.accelerators
-  }).map((value) => {
+  }).filter((value) => !usesVmvga || value === 'tcg' || value === 'mttcg' || (value === 'whpx' && whpx3d)).map((value) => {
     const label =
       value === 'mttcg' ? 'MTTCG（多线程TCG）'
         : value === 'hvf' ? 'HVF（macOS）'
@@ -609,7 +652,7 @@ export function MachineBuilderPage() {
   const baseGpuOptions = machine ? gpuOptionsForMachine(machine) : x86GpuOptions;
   const baseNetworkCardOptions = machine ? networkCardOptionsForMachine(machine) : networkCardOptions;
   const visibleDiskInterfaceOptions = machine ? diskInterfaceOptionsForMachine(machine) : diskInterfaceOptions;
-  const baseSoundOptions = isCustomTemplate ? customSoundOptions : soundOptions;
+  const baseSoundOptions = isCustomTemplate || machine?.system.arch === 'ppc' ? customSoundOptions : soundOptions;
   const selectedAccelerator = machine?.system.accelerator ?? null;
   const selectedMachineType = machine?.system.machine_type ?? null;
   const selectedGpu = machine?.display.gpu ?? null;
@@ -617,7 +660,9 @@ export function MachineBuilderPage() {
   const selectedNetworkCard = machine?.network.card ?? null;
   const customOptionLabel = t('builder.firmware.custom');
   const visibleMachineTypeOptions = withCustomOption(machineTypeOptions, selectedMachineType, customOptionLabel);
-  const visibleGpuOptions = withCustomOption(baseGpuOptions, selectedGpu, customOptionLabel);
+  const visibleGpuOptions = withCustomOption(canUseVmvga || usesVmvga || (runtimeEnvironment?.platform === 'android' && machine?.system.arch === 'x86_64')
+    ? [...baseGpuOptions, { value: 'vmvga', label: t('builder.labels.vmvga') }]
+    : baseGpuOptions, selectedGpu, customOptionLabel);
   const visibleSoundOptions = withCustomOption(baseSoundOptions, selectedSoundCard, customOptionLabel);
   const visibleNetworkCardOptions = withCustomOption(baseNetworkCardOptions, selectedNetworkCard, customOptionLabel);
 
@@ -679,7 +724,7 @@ export function MachineBuilderPage() {
       return;
     }
 
-    if (!supportsUefiForMachine(machine)) {
+    if (!supportsUefiForMachine(machine, androidHost)) {
       updateDraft((current) => ({
         ...current,
         system: {
@@ -688,19 +733,25 @@ export function MachineBuilderPage() {
         }
       }));
     }
-  }, [machine, updateDraft]);
+  }, [androidHost, machine, updateDraft]);
 
   if (!draft || !machine) {
     return <div className="page-loading">{t('common.loading')}</div>;
   }
 
   const selectedTemplateKey = machine.template.key;
+  const presets = cpuPresets[machine.system.arch] ?? [];
+  const cpuKey = `${machine.id}:${machine.system.arch}`;
+  const customCpu = customCpuFor === cpuKey || (cpuModel !== '' && !presets.includes(cpuModel));
+  const updateCpu = (cpu_model: string) => updateDraft((current) => ({
+    ...current, system: { ...current.system, cpu_model }
+  }));
   const audioHint = makeAudioHint(machine.display.frontend, machine.display.sanaka?.backend ?? settings.runtimeDefaults.displayBackendHint, machine.advanced.audio_backend);
   const displayHint = makeDisplayHint(machine);
   const defaultMachineLocation = settings.defaultSaveDirectory || appMeta?.defaultMachineDirectory || '';
   const isEditingExisting = Boolean(draft.filePath);
   const defaultDiskInterface = defaultDiskInterfaceForMachine(machine);
-  const supportsUefi = supportsUefiForMachine(machine);
+  const supportsUefi = supportsUefiForMachine(machine, androidHost);
   const primaryActionLabel = isEditingExisting ? t('builder.actions.save') : t('app.create');
 
   const saveAndOpenDetails = async () => {
@@ -723,6 +774,10 @@ export function MachineBuilderPage() {
 
   return (
     <div className="page page--builder" ref={pageRef}>
+      {builderDialog === 'gpu' && (
+        <GpuCompatibility close={(completed) => setBuilderDialog(completed ? 'enhancements' : null)} />
+      )}
+      {builderDialog === 'enhancements' && <EnhancementsGuide close={() => setBuilderDialog(null)} />}
       <header className="builder-toolbar">
         <button className="icon-button builder-toolbar__back" type="button" onClick={() => navigate(-1)} aria-label={t('app.back')} title={t('app.back')}>
           <BackIcon />
@@ -736,7 +791,7 @@ export function MachineBuilderPage() {
         </div>
         <div className="builder-toolbar__actions">
           <button className="button button--secondary" type="button" onClick={() => void handleSaveAs()} disabled={isSaveDisabled}>
-            {t('builder.actions.saveAs')}
+            {t(window.SanakaNative ? 'builder.actions.saveCopy' : 'builder.actions.saveAs')}
           </button>
           <button className="button button--primary" type="button" onClick={() => void saveAndOpenDetails()} disabled={isSaveDisabled}>
             {primaryActionLabel}
@@ -837,6 +892,21 @@ export function MachineBuilderPage() {
                   onChange={(nextValue: SakaMachine['system']['boot_order']) => updateDraft((current) => ({ ...current, system: { ...current.system, boot_order: nextValue } }))}
                 />
               </div>
+              {!(machine.system.uefi && machine.advanced?.firmware?.code_path) && ['x86_64', 'i386'].includes(machine.system.arch) && /^(pc(-.*)?|q35)$/.test(machine.system.machine_type) && (
+                [
+                  { key: 'bios_hold', title: settings.language === 'zh-CN' ? '开机画面时长' : 'Splash duration',
+                    values: [2, 5, 8], labels: settings.language === 'zh-CN' ? ['2 秒', '5 秒', '8 秒'] : ['2 sec', '5 sec', '8 sec'] },
+                  { key: 'bios_speed', title: settings.language === 'zh-CN' ? 'BIOS 菜单动画速度' : 'BIOS animation speed',
+                    values: [0, 1, 2], labels: settings.language === 'zh-CN' ? ['舒缓', '标准', '快速'] : ['Relaxed', 'Standard', 'Fast'] }
+                ] as const
+              ).map(({ key, title, values, labels }) => (
+                <div className="form-row-align" key={key}>
+                  <span className="field__label">{title}</span>
+                  <MaterialSelect label={title} value={String(machine.system[key] ?? values[1])}
+                    options={values.map((value, i) => ({ value: String(value), label: labels[i] }))}
+                    onChange={value => updateDraft(current => ({ ...current, system: { ...current.system, [key]: Number(value) } }))} />
+                </div>
+              ))}
               <div className="form-row-align form-row-align--top">
                 <span className="field__label">{t('builder.labels.iso')}</span>
                 <div className="path-picker-card">
@@ -858,7 +928,8 @@ export function MachineBuilderPage() {
                         }
                         const picked = await window.electronAPI.dialogs.pickIso();
                         if (!picked?.path) return;
-                        updateDraft((current) => ({ ...current, media: { ...current.media, iso: picked.path } }));
+                        const iso = picked.path;
+                        updateDraft((current) => ({ ...current, media: { ...current.media, iso } }));
                       }}
                     >
                       {t('builder.actions.pickIso')}
@@ -882,10 +953,14 @@ export function MachineBuilderPage() {
                   </div>
                 </div>
               </div>
+              {androidHost && <small>{settings.language==='zh-CN'
+                ? (machine.media.iso && !machine.media.iso.startsWith('cd-ref-') ? '当前光盘使用应用内副本。重新选择原文件可改为直接读取。' : '光盘直接读取原文件，不复制。请保留原文件和访问权限。')
+                : (machine.media.iso && !machine.media.iso.startsWith('cd-ref-') ? 'This disc uses an app copy. Select the original to read it directly.' : 'The disc uses the original file. Keep it in place and retain access.')}</small>}
             </div>
 
             <div>
               <span className="field__label" style={{ display: 'block', marginBottom: '10px' }}>{t('builder.labels.disks')}</span>
+              {androidHost && machine.disks.some(d=>d.path.startsWith('disk-ref-')) && <small>{settings.language==='zh-CN'?'外部硬盘直接使用原文件。可写模式下，更改会保存到原件。':'External disks use the original files. Writable disks save changes to the originals.'}</small>}
               <div className="disk-stack">
                 {machine.disks.length === 0 ? <div className="empty-inline">{t('builder.descriptions.noDisks')}</div> : null}
                 {machine.disks.map((disk, index) => (
@@ -895,7 +970,7 @@ export function MachineBuilderPage() {
                     </div>
                     <div className="disk-item__details">
                       <strong>{getWebResourceDisplayName(disk.path)}</strong>
-                      {!isExternalWebResource(disk.path) && <p>{disk.path}</p>}
+                      {!window.SanakaNative && !isExternalWebResource(disk.path) && <p>{disk.path}</p>}
                     </div>
                     <div className="disk-item__actions">
                       <div style={{ minWidth: '170px' }}>
@@ -959,6 +1034,8 @@ export function MachineBuilderPage() {
                   options={visibleArchOptions}
                   rawValues={settings.experimental.rawQemuValues}
                   onChange={(nextValue: SakaMachine['system']['arch']) => {
+                    if (nextValue === machine.system.arch) return;
+                    setCustomCpuFor(null);
                     setArchitectureNoticeVisible(['arm', 'riscv64', 'ppc', 'ppc64'].includes(nextValue));
                     updateDraft((current) => {
                       if (current.template.key !== 'linux') {
@@ -967,6 +1044,7 @@ export function MachineBuilderPage() {
                           system: {
                             ...current.system,
                             arch: nextValue,
+                            cpu_model: '',
                             ...(nextValue === 'aarch64' ? { machine_type: 'virt', uefi: true } : {})
                           }
                         };
@@ -978,11 +1056,14 @@ export function MachineBuilderPage() {
                         system: {
                           ...current.system,
                           arch: nextValue,
+                          cpu_model: '',
                           machine_type: defaults.machineType,
+                          ...(nextValue === 'ppc' ? { cpu_cores: 1, memory_mib: Math.min(current.system.memory_mib, 2048) } : {}),
                           accelerator: defaults.accelerator,
                           sound_card: defaults.soundCard,
-                          ...(nextValue === 'aarch64' ? { uefi: true } : {})
+                          uefi: nextValue === 'aarch64' || (androidHost && ['arm','riscv64'].includes(nextValue)) || (['x86_64','i386'].includes(nextValue) && current.system.uefi)
                         },
+                        display: { ...current.display, gpu: defaults.gpu },
                         network: {
                           ...current.network,
                           enabled: defaults.networkEnabled,
@@ -1033,37 +1114,57 @@ export function MachineBuilderPage() {
                 <input
                   type="number"
                   min={64}
+                  max={262144}
+                  aria-invalid={invalidRam}
                   step={64}
-                  value={machine.system.memory_mib}
-                  onChange={(event) =>
-                    updateDraft((current) => ({
-                      ...current,
-                      system: {
-                        ...current.system,
-                        memory_mib: Math.max(64, Number(event.target.value) || 64)
-                      }
-                    }))
-                  }
+                  inputMode="numeric"
+                  value={ram}
+                  onChange={event => editNumber('memory_mib',event.currentTarget.value)}
+                  onBlur={() => { if (!invalidRam) setRamText(undefined); }}
                 />
               </label>
+              {invalidRam && <span className="field__hint" role="alert">64 – 262144 MiB</span>}
+              <div className="form-row-align">
+                <span className="field__label">{t('builder.labels.cpuModel')}</span>
+                <MaterialSelect
+                  label={t('builder.labels.cpuModel')}
+                  value={customCpu ? 'custom' : cpuModel}
+                  options={[
+                    { value: '', label: t('builder.labels.cpuAuto') + (usesVmvga && machine.system.accelerator !== 'whpx' ? ' (max)' : '') },
+                    ...presets.map((value) => ({ value, label: value })),
+                    { value: 'custom', label: t('builder.labels.cpuCustom') }
+                  ]}
+                  onChange={(value: string) => {
+                    setCustomCpuFor(value === 'custom' ? cpuKey : null);
+                    if (value !== 'custom') updateCpu(value);
+                  }}
+                />
+              </div>
+              {customCpu && (
+                <label className="field form-row-align">
+                  <span className="field__label">{t('builder.labels.cpuCustomLabel')}</span>
+                  <input type="text" value={cpuModel} aria-invalid={invalidCpu} placeholder={t('builder.labels.cpuAuto')}
+                    onChange={(event) => updateCpu(event.target.value)} />
+                  {invalidCpu && <span className="field__hint" role="alert" style={{ color: 'var(--danger)' }}>
+                    {t('builder.labels.cpuInvalid')}
+                  </span>}
+                </label>
+              )}
               <label className="field form-row-align">
                 <span className="field__label">{t('builder.labels.cpuCores')}</span>
                 <input
                   type="number"
                   min={1}
+                  max={64}
+                  aria-invalid={invalidCores}
                   step={1}
-                  value={machine.system.cpu_cores}
-                  onChange={(event) =>
-                    updateDraft((current) => ({
-                      ...current,
-                      system: {
-                        ...current.system,
-                        cpu_cores: Math.max(1, Number(event.target.value) || 1)
-                      }
-                    }))
-                  }
+                  inputMode="numeric"
+                  value={cores}
+                  onChange={event => editNumber('cpu_cores',event.currentTarget.value)}
+                  onBlur={() => { if (!invalidCores) setCoreText(undefined); }}
                 />
               </label>
+              {invalidCores && <span className="field__hint" role="alert">{t('builder.labels.cpuCores')} 1 – 64</span>}
               <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.soundCard')}</span>
                 <MaterialSelect
@@ -1081,8 +1182,19 @@ export function MachineBuilderPage() {
                   value={machine.display.gpu}
                   options={visibleGpuOptions}
                   rawValues={settings.experimental.rawQemuValues}
-                  onChange={(nextValue: string) => updateDraft((current) => ({ ...current, display: { ...current.display, gpu: nextValue } }))}
+                  onChange={(nextValue: string) => {
+                    updateDraft((current) => ({ ...current,
+                      system: nextValue === 'vmvga' && !(whpx3d && current.system.accelerator === 'whpx')
+                        ? { ...current.system, accelerator: 'mttcg' } : current.system,
+                      display: { ...current.display, gpu: nextValue }
+                    }));
+                    if (androidHost && nextValue === 'vmvga') setBuilderDialog('gpu');
+                  }}
                 />
+                {usesVmvga && <div className="field__hint gpu-hint" style={{gridColumn:'1 / -1'}}>
+                  {t(canUseVmvga ? (whpx3d ? 'builder.labels.vmvgaWhpx' : 'builder.labels.vmvgaHint') : 'builder.labels.vmvgaMissing')}
+                  {androidHost && <button type="button" onClick={()=>setBuilderDialog('gpu')}>测试 3D 兼容性</button>}
+                </div>}
               </div>
             </div>
           </SectionCard>
@@ -1110,7 +1222,14 @@ export function MachineBuilderPage() {
                     checked={machine.integration.clipboard.enabled}
                     type="checkbox"
                     aria-label={t('builder.labels.clipboardSharing')}
-                    onChange={(event) => updateDraft((current) => ({ ...current, integration: { ...current.integration, clipboard: { ...current.integration.clipboard, enabled: event.target.checked } } }))}
+                    onChange={(event) => {
+                      const enabled = event.target.checked;
+                      updateDraft((current) => ({
+                        ...current,
+                        integration: { ...current.integration, clipboard: { ...current.integration.clipboard, enabled } }
+                      }));
+                      if (enabled) setBuilderDialog('enhancements');
+                    }}
                   />
                   <span className="ios-toggle__track">
                     <span className="ios-toggle__thumb" />
@@ -1120,7 +1239,7 @@ export function MachineBuilderPage() {
               {machine.integration.clipboard.enabled && (
                 <div className="info-panel" style={{ marginTop: '4px' }}>
                   <p style={{ margin: 0, fontSize: '0.85rem', lineHeight: 1.5 }}>
-                    {t('builder.descriptions.clipboardSharingHint')}
+                    {t(window.SanakaNative ? 'builder.descriptions.mobileClipboard' : 'builder.descriptions.clipboardSharingHint')}
                   </p>
                 </div>
               )}
@@ -1163,6 +1282,8 @@ export function MachineBuilderPage() {
               )}
             </div>
 
+            {(!isWebMode() || androidHost) && <VncSettings blockSave={setVncPending} key={machine.id} id={machine.id} value={machine.network.vnc}
+              change={vnc => updateDraft(current => current.id === machine.id ? { ...current, network: { ...current.network, vnc } } : current)} />}
             <div style={{ marginBottom: '20px' }}>
               <div className="field-grid">
                 <div className="form-row-align form-row-align--top">
@@ -1427,11 +1548,14 @@ export function MachineBuilderPage() {
                 />
               </div>
               <div className="qemu-args-list__wrapper">
-                <QemuArgsList
+                {invalidCpu ? <span className="field__hint">{t('builder.labels.cpuInvalid')}</span> : <QemuArgsList
                   machine={machine}
-                  onChange={(next) => updateDraft(() => next)}
+                  onChange={(next) => {
+                    if (next.system.cpu_model !== cpuModel) setCustomCpuFor(null);
+                    updateDraft(() => next);
+                  }}
                   t={t}
-                />
+                />}
               </div>
             </div>
           </SectionCard>
@@ -1518,7 +1642,8 @@ export function MachineBuilderPage() {
         existingDisks={machine.disks}
         onDisksChange={(newDisks) => updateDraft((current) => ({ ...current, disks: newDisks as SakaMachine['disks'] }))}
         defaultInterface={defaultDiskInterface}
-        bundlePath={draft.filePath}
+        bundlePath={draft.filePath || (window.SanakaNative ? `/machines/${machine.id}` : undefined)}
+        machineId={machine.id}
         rawQemuValues={settings.experimental.rawQemuValues}
       />
       {draft.filePath && webFilePicker && (

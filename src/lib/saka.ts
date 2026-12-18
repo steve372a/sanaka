@@ -3,7 +3,9 @@ import { appSettingsSchema, recentEntrySchema, sakaMachineSchema, sakaTemplateSc
 import type { AppSettings, RecentEntry, SakaMachine, SakaTemplate } from '../domain/schemas';
 
 export function parseSakaContent(content: string): SakaMachine | SakaTemplate {
-  const parsed = parseToml(content) as Record<string, unknown>;
+  // Android build 19 stored machine records as JSON. Read both formats without rewriting on load.
+  const nativeRecord = typeof window !== 'undefined' && window.SanakaNative && /^\s*\{/.test(content);
+  const parsed = (nativeRecord ? JSON.parse(content) : parseToml(content)) as Record<string, unknown>;
   if (parsed.kind === 'template') {
     return sakaTemplateSchema.parse(parsed);
   }

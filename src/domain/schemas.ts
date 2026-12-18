@@ -133,9 +133,12 @@ export const sakaMachineSchema = z.object({
     machine_type: z.string().default(''),
     accelerator: acceleratorSchema,
     boot_order: z.enum(['none', 'cdrom', 'disk', 'floppy']),
+    bios_hold: z.union([z.literal(2), z.literal(5), z.literal(8)]).optional(),
+    bios_speed: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
     uefi: z.boolean().default(false),
     memory_mib: z.number().int().min(64).max(262144).default(2048),
     cpu_cores: z.number().int().min(1).max(64).default(2),
+    cpu_model: z.string().trim().optional(),
     sound_card: z.string().default('intel-hda')
   }),
   media: z.object({
@@ -170,7 +173,11 @@ export const sakaMachineSchema = z.object({
   network: z.object({
     enabled: z.boolean(),
     mode: z.enum(['user', 'bridge']),
-    card: z.string()
+    card: z.string(),
+    vnc: z.object({
+      enabled: z.boolean(), port: z.number().int().min(1024).max(65535), lan: z.boolean(),
+      auth: z.enum(['none', 'password']).optional(), credential: z.string().max(4096)
+    }).optional()
   }),
   sharing: z.object({
     enabled: z.boolean().default(false),

@@ -1,8 +1,13 @@
+import { ConsoleTransfers } from '../components/ConsoleTransfers';
+import { BootHelp } from '../components/BootHelp';
+import { BiosChoices, BiosConfirm, type FirmwareKey } from '../components/BiosMenu';
+import { SharePanel } from '../components/SharePanel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '../store/AppStore';
 import { useT } from '../hooks/useT';
 import { NoVncViewport, type NoVncInputMode, type NoVncScaleMode, type NoVncViewportHandle } from '../components/NoVncViewport';
+import { Snapshots } from '../components/Snapshots';
 import { WebFilePickerDialog } from '../components/WebFileBrowser';
 import { usePresence } from '../hooks/usePresence';
 import { makeAudioHint, makeDisplayHint } from '../lib/machine';
@@ -32,43 +37,7 @@ function useMobileDetect() {
 
 
 /* ---- icons ---- */
-const ArrowLeftIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <line x1="19" y1="12" x2="5" y2="12" />
-    <polyline points="12 19 5 12 12 5" />
-  </svg>
-);
-
-const InfoCircleIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <circle cx="12" cy="12" r="10" />
-    <line x1="12" y1="16" x2="12" y2="12" />
-    <line x1="12" y1="8" x2="12.01" y2="8" />
-  </svg>
-);
-
-const OpticalDiscIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <circle cx="12" cy="12" r="9.25" />
-    <circle cx="12" cy="12" r="2.1" />
-    <path d="M15.3 6.2a7 7 0 0 1 2.5 2.5" />
-    <path d="M8.7 17.8a7 7 0 0 1-2.5-2.5" />
-  </svg>
-);
-
-const ResetIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <polyline points="1 4 1 10 7 10" />
-    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-  </svg>
-);
-
-const PowerIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-    <line x1="12" y1="2" x2="12" y2="12" />
-  </svg>
-);
+import { ArrowLeftIcon, InfoCircleIcon, OpticalDiscIcon, ResetIcon, PowerIcon, ScaleIcon, MoreIcon, KeyboardIcon, PenDrawIcon, MouseIcon } from '../components/ConsoleIcons';
 
 const PlayIcon = () => (
   <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" width="20" height="20">
@@ -198,63 +167,6 @@ const QemuStatusIcon = () => (
   </svg>
 );
 
-const ScaleIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <path d="M8 3v18M16 3v18M3 8h18M3 16h18" />
-  </svg>
-);
-
-const MoreIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <circle cx="12" cy="6" r="1.5" />
-    <circle cx="12" cy="12" r="1.5" />
-    <circle cx="12" cy="18" r="1.5" />
-  </svg>
-);
-
-const KeyboardIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    <rect x="2" y="4" width="20" height="16" rx="2" />
-    <line x1="6" y1="8" x2="6" y2="8" />
-    <line x1="10" y1="8" x2="10" y2="8" />
-    <line x1="14" y1="8" x2="14" y2="8" />
-    <line x1="18" y1="8" x2="18" y2="8" />
-    <line x1="6" y1="12" x2="6" y2="12" />
-    <line x1="10" y1="12" x2="10" y2="12" />
-    <line x1="14" y1="12" x2="14" y2="12" />
-    <line x1="18" y1="12" x2="18" y2="12" />
-    <line x1="6" y1="16" x2="18" y2="16" />
-  </svg>
-);
-
-const PenDrawIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    {/* 平板/触控板底座 */}
-    <path d="M2 14 L12 6 L22 14 L12 22 Z" />
-    <path d="M2 14 L2 16 L12 24 L22 16 L22 14" />
-    {/* 触控笔 */}
-    <path d="M14 4 L18 2 L20 6 L16 8 Z" fill="currentColor" opacity="0.2" />
-    <path d="M14 4 L18 2 L20 6 L16 8 Z" />
-    <line x1="16" y1="8" x2="12" y2="14" />
-    {/* 笔尖触点 */}
-    <circle cx="12" cy="14" r="1.5" fill="currentColor" />
-  </svg>
-);
-
-const MouseIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
-    {/* 鼠标主体轮廓 */}
-    <rect x="6" y="3" width="12" height="18" rx="6" />
-    {/* 滚轮 */}
-    <line x1="12" y1="7" x2="12" y2="10" />
-    {/* 左右键分隔线 */}
-    <path d="M6 9 L18 9" />
-    {/* 鼠标线 */}
-    <path d="M12 3 Q12 0 14 0" />
-  </svg>
-);
-
 /* ---- helpers ---- */
 function statusDot(status: string | undefined) {
   if (status === 'running') return <span className="console-topbar__dot console-topbar__dot--running" />;
@@ -276,7 +188,11 @@ export function MachineConsolePage() {
   const navigate = useNavigate();
   const t = useT();
   const [infoOpen, setInfoOpen] = useState(false);
+  const [sharing,setSharing]=useState(false);
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [biosOpen,setBiosOpen] = useState(false);
+  const [biosTarget,setBiosTarget] = useState<FirmwareKey | null>(null);
   const [enhancementsOpen, setEnhancementsOpen] = useState(false);
   const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
   const [scaleMode, setScaleMode] = useState<NoVncScaleMode>('fit');
@@ -286,6 +202,7 @@ export function MachineConsolePage() {
   const pathParam = searchParams.get('path') ?? undefined;
   const { isMobile, isPortrait } = useMobileDetect();
   const viewportRef = useRef<NoVncViewportHandle>(null);
+  const [fileToolsConnected, setFileToolsConnected] = useState(false);
   const hiddenInputRef = useRef<HTMLInputElement>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [webMediaPickerOpen, setWebMediaPickerOpen] = useState(false);
@@ -501,6 +418,7 @@ export function MachineConsolePage() {
     if (!runtimeMachineId) return;
     // Use backend atomic reset API instead of manual stop+start
     await window.electronAPI.runtime.resetMachine({ machineId: runtimeMachineId, mode: 'hard' });
+    viewportRef.current?.focus();
   };
 
   const handleChangeDisk = async () => {
@@ -554,7 +472,7 @@ export function MachineConsolePage() {
   };
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {setBiosOpen(false);return;}
     const handleClickOutside = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setMenuOpen(false);
@@ -579,6 +497,9 @@ export function MachineConsolePage() {
 
   return (
     <div className="page page--console">
+      {hasLiveConsole && runtimeMachineId && window.sanakaLink?.windows && <ConsoleTransfers id={runtimeMachineId} view={viewportRef} onToolsChange={setFileToolsConnected}/>}
+      {sharing && runtimeMachineId && <SharePanel id={runtimeMachineId} close={()=>setSharing(false)} type={text=>viewportRef.current?.sendText(text)}/>}
+      {snapshotsOpen && runtimeMachineId && <Snapshots key={runtimeMachineId} machineId={runtimeMachineId} close={() => setSnapshotsOpen(false)} />}
       {/* Fixed top toolbar */}
       <div className={`console-topbar ${isMobile ? 'console-topbar--mobile' : ''}`} role="toolbar" aria-label={t('console.title')}>
         <div className="console-topbar__left">
@@ -651,6 +572,12 @@ export function MachineConsolePage() {
             </button>
             {menuOpen && (
               <div className="console-dropdown__menu" role="menu">
+                {window.sanakaLink && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
+                  onClick={()=>{setMenuOpen(false);setSharing(true);}}>文件共享</button>}
+                {window.electronAPI.runtime.snapshot && <button className="console-dropdown__item" type="button" role="menuitem"
+                  disabled={status !== 'running'} onClick={() => { setMenuOpen(false); setEnhancementsOpen(false); setSnapshotsOpen(true); }}>
+                  {t('console.snapshots.title')}
+                </button>}
                 {/* 移动端在更多菜单中显示缩放控制 */}
                 {isMobile && (
                   <div className="console-dropdown__section">
@@ -722,6 +649,16 @@ export function MachineConsolePage() {
                 >
                   {t('console.testNetWindows')}
                 </button>
+                {runtimeState?.biosMenu && <>
+                  <button className="console-dropdown__item console-dropdown__item--submenu" type="button" role="menuitem"
+                    aria-haspopup="menu" aria-expanded={biosOpen} disabled={status !== 'running'}
+                    onClick={()=>{setEnhancementsOpen(false);setBiosOpen(!biosOpen);}}>
+                    <span>{t('console.bios.f2')}</span><span aria-hidden="true" className="console-dropdown__arrow bios-arrow">›</span>
+                  </button>
+                  <div className="bios-submenu" data-open={biosOpen} aria-hidden={!biosOpen}>
+                    <div role="menu"><BiosChoices disabled={!biosOpen || status!=='running'} select={key=>{setMenuOpen(false);setBiosTarget(key);}} /></div>
+                  </div>
+                </>}
                 <div className="console-dropdown__submenu">
                   <button
                     className="console-dropdown__item console-dropdown__item--submenu"
@@ -729,7 +666,7 @@ export function MachineConsolePage() {
                     role="menuitem"
                     aria-haspopup="true"
                     aria-expanded={enhancementsOpen ? 'true' : 'false'}
-                    onClick={() => setEnhancementsOpen((value) => !value)}
+                    onClick={() => {setBiosOpen(false);setEnhancementsOpen((value) => !value);}}
                   >
                     <span>{t('console.enhancements')}</span>
                     <span className="console-dropdown__arrow">›</span>
@@ -842,6 +779,7 @@ export function MachineConsolePage() {
 
       {/* Fullscreen viewport */}
       <div className={`console-viewport ${isMobile ? 'console-viewport--mobile' : ''}`}>
+        {status === 'running' && <BootHelp failure={runtimeState?.bootFailure} />}
         {hasLiveConsole ? (
           <NoVncViewport
             ref={viewportRef}
@@ -852,6 +790,7 @@ export function MachineConsolePage() {
             reconnectWindowMs={15000}
             scaleMode={scaleMode}
             inputMode={inputMode}
+            toolsConnected={fileToolsConnected || !!runtimeState.clipboardBridge?.connected}
           />
         ) : status === 'starting' ? (
           <div className="console-state">
@@ -1131,6 +1070,10 @@ export function MachineConsolePage() {
         </div>
       )}
 
+      <BiosConfirm target={biosTarget} close={()=>setBiosTarget(null)} restart={async key=>{
+        const result=await window.electronAPI.runtime.resetMachine({machineId:runtimeMachineId,mode:'hard',bootMenu:key});
+        if(!result.ok)throw Error();
+      }}/>
       {terminateModal.mounted && (
         <div className={terminateModal.visible ? 'modal-backdrop modal-backdrop--visible' : 'modal-backdrop'} role="presentation" onClick={() => setTerminateConfirmOpen(false)}>
           <div

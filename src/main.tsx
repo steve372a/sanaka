@@ -8,6 +8,11 @@ import './styles/toast.css';
 import './styles/console-mobile.css';
 import './styles/update-download.css';
 import './styles/builder-floating-save.css';
+import './styles/windows.css';
+
+if (window.sanakaLink?.windows) {
+  document.documentElement.classList.add('windows-shell');
+}
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

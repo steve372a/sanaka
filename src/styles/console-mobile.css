@@ -1,3 +1,41 @@
+.console-topbar {
+  background: #1c1724;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  gap: 12px;
+}
+
+.console-topbar__left { min-width: 0; }
+.console-topbar__title { color: #f5f1ff; font-size: .85rem; }
+.console-topbar__status-label { color: #d6cfdf; font-size: .76rem; }
+.console-topbar__dot--running { background: #75d6a0; box-shadow: none; }
+.console-topbar__right { gap: 4px; }
+.console-topbar__btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: #e4ddea;
+  border-radius: 12px;
+}
+.console-topbar__btn svg, .console-scale-group__icon svg { display: block; flex: none; }
+.console-topbar__btn--danger { color: #ffb9bf; }
+.console-topbar__btn[aria-expanded=true] { background: #41374f; color: #f0ddff; }
+.console-topbar__btn:focus-visible, .console-scale-chip:focus-visible { outline: 2px solid #e5c7fa; }
+.console-topbar .console-scale-group { gap: 2px; padding: 3px 4px 3px 9px; background: #2d2638; border-radius: 18px; }
+.console-scale-group__icon { color: #ded3ea; }
+.console-scale-chip { height: 28px; font-size: .76rem; color: #ded3ea; }
+.console-scale-chip--active, .console-scale-chip--active:hover { background: #51415f; color: white; }
+@media (min-width: 761px) and (max-width: 1150px) {
+  .console-topbar__center { position: static; transform: none; margin-right: auto; }
+  .console-topbar__title { max-width: min(19vw, 154px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .console-topbar__btn svg { transition: transform .18s ease; }
+  .console-topbar__btn:active svg { transform: scale(.88); }
+  .console-dropdown__menu { animation: console-menu-enter .2s cubic-bezier(.16,1,.3,1); transform-origin: top right; }
+  @keyframes console-menu-enter { from { opacity: 0; transform: translateY(-4px) scale(.96); } }
+}
+
 @media (max-width: 760px) and (orientation: portrait) {
   .console-topbar--mobile {
     height: 56px;

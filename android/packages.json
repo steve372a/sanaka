@@ -1,0 +1,242 @@
+{
+  "alsa-lib": [
+    "pool/main/a/alsa-lib/alsa-lib_1.2.16.1_aarch64.deb",
+    "34d850de4cf6a832b638a125ac2b029a46697e7a44c66f88fb388486c93314a5"
+  ],
+  "argp": [
+    "pool/main/a/argp/argp_1.5.0-1_aarch64.deb",
+    "4096bfb8cba379efc3699e94e1cee400e72c274d734b5c1ed5f274ec42003405"
+  ],
+  "dbus": [
+    "pool/main/d/dbus/dbus_1.16.6_aarch64.deb",
+    "7fdc2d7891b80504808e762e010aff221555f7e7b66ad89b3a19e56add490e1b"
+  ],
+  "dtc": [
+    "pool/main/d/dtc/dtc_1.8.1_aarch64.deb",
+    "a428adaccdb5af0c53698178f915ef65d23010cf9bd98d2a4447b79dba22e20d"
+  ],
+  "glib": [
+    "pool/main/g/glib/glib_2.90.2_aarch64.deb",
+    "22237d7b0df4e65a81c0bb68767ebec4fbf5769dbb2849217ecfd8bf25ed11f4"
+  ],
+  "gst-plugins-base": [
+    "pool/main/g/gst-plugins-base/gst-plugins-base_1.28.10_aarch64.deb",
+    "d76e16e73ab735c0ebf62908d9cee6f61ad9700e50c6b5aa074714bfc6c239b3"
+  ],
+  "gstreamer": [
+    "pool/main/g/gstreamer/gstreamer_1.28.10_aarch64.deb",
+    "c11d8a89c1b63675d61ad17b3380b793b364a53ef0b6388f7694f6fb06a574d3"
+  ],
+  "jack2": [
+    "pool/main/j/jack2/jack2_1.9.22-2_aarch64.deb",
+    "7dbdb39e94cfe52567fb86524de3303b03eb1707c82a81a1155482ccc8e9d2e8"
+  ],
+  "libandroid-execinfo": [
+    "pool/main/liba/libandroid-execinfo/libandroid-execinfo_0.1-3_aarch64.deb",
+    "725dd2c6da7fc96e860fcc928e18aa9fb0e85e0bdcaf4f8ce0f0654ca6860fc2"
+  ],
+  "libandroid-shmem": [
+    "pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb",
+    "0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6"
+  ],
+  "libandroid-support": [
+    "pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb",
+    "f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"
+  ],
+  "libandroid-sysv-semaphore": [
+    "pool/main/liba/libandroid-sysv-semaphore/libandroid-sysv-semaphore_0.1-1_aarch64.deb",
+    "c3369a92814690d56278d0455ae6df7bf2ad7678ae9543e86d1e3aa433937c69"
+  ],
+  "libbz2": [
+    "pool/main/libb/libbz2/libbz2_1.0.8-8_aarch64.deb",
+    "4335d7f060650b0aabef545d1334c2f9f280223d5962e13c24a00ec934b794ba"
+  ],
+  "libc++": [
+    "pool/main/libc/libc++/libc++_30_aarch64.deb",
+    "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
+  ],
+  "libcurl": [
+    "pool/main/libc/libcurl/libcurl_8.24.0-1_aarch64.deb",
+    "b3c1eda3d9a32abeb81086e795cddfb61d97158d3fa167b894718922e29179e0"
+  ],
+  "libdb": [
+    "pool/main/libd/libdb/libdb_18.1.40-6_aarch64.deb",
+    "60bfb4e8bed834d334806f39aae27ffc11ab819f2da2f9abb7a3b2d37970a532"
+  ],
+  "libdw": [
+    "pool/main/libd/libdw/libdw_0.197_aarch64.deb",
+    "6c25c05cbba67671238434306ca5e55444d29c9b425600a710618a189d4f9ebb"
+  ],
+  "libelf": [
+    "pool/main/libe/libelf/libelf_0.197_aarch64.deb",
+    "c47ee2eee8450274f22218307b31471b76113b2825d3c69a5fdc47180cd68c13"
+  ],
+  "libffi": [
+    "pool/main/libf/libffi/libffi_3.8.3_aarch64.deb",
+    "b02d4d1ce52c70c621f2c550d4b79b465b5ab4b89a0f29719657ccef946de73b"
+  ],
+  "libflac": [
+    "pool/main/libf/libflac/libflac_1.5.0-1_aarch64.deb",
+    "d1d6fcac6fd6d15c36f34464cb01d5e2140e321d8448dfc396cd7eb1536b1f6c"
+  ],
+  "libgmp": [
+    "pool/main/libg/libgmp/libgmp_6.3.0-2_aarch64.deb",
+    "5a3c1325638946ca212ddcb89bffb2c4459b4c90757d6e69f820e176534037fa"
+  ],
+  "libgnutls": [
+    "pool/main/libg/libgnutls/libgnutls_3.8.14_aarch64.deb",
+    "bbbf782408c4e006fab1267e75ad1f1380ecffba1075c830362566b2a6dd77f5"
+  ],
+  "libiconv": [
+    "pool/main/libi/libiconv/libiconv_1.19.1_aarch64.deb",
+    "a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"
+  ],
+  "libidn2": [
+    "pool/main/libi/libidn2/libidn2_2.3.8-1_aarch64.deb",
+    "a450a1ba25759ebf78738484a3efee316c51a1fe7bafb0b01a68e2c058a91020"
+  ],
+  "libjpeg-turbo": [
+    "pool/main/libj/libjpeg-turbo/libjpeg-turbo_3.2.1_aarch64.deb",
+    "3e46721f2fbb10d5f53a45b99e2549d18a34ca3751aa4b704b3404fcdea5f8e7"
+  ],
+  "liblz4": [
+    "pool/main/libl/liblz4/liblz4_1.11.1_aarch64.deb",
+    "314d1a014f74f667122afd5e6b5d7541fbb60fab9e28086382568f8140b523ed"
+  ],
+  "liblzma": [
+    "pool/main/libl/liblzma/liblzma_5.8.5_aarch64.deb",
+    "941f2d822b81dd649ff921d14c024f7823ae55d9ddb085292634a9eb430b0de7"
+  ],
+  "liblzo": [
+    "pool/main/libl/liblzo/liblzo_2.10-5_aarch64.deb",
+    "b8a6d232d592dcd6529589c817927cca3254f3ab40a85fce873d997ace7d1ca2"
+  ],
+  "libmp3lame": [
+    "pool/main/libm/libmp3lame/libmp3lame_4.1_aarch64.deb",
+    "a7d6c13c198f719d519e06e324436bea2f9d8dd4b3433e5acba1d8dfe744255d"
+  ],
+  "libmpg123": [
+    "pool/main/libm/libmpg123/libmpg123_1.33.7_aarch64.deb",
+    "883b104faae53820b2e758363300ccf99e28f627a263d766af61ae07b73b07b3"
+  ],
+  "libnettle": [
+    "pool/main/libn/libnettle/libnettle_4.0+really3.10.2_aarch64.deb",
+    "f2d2a84083e66beab642e88496eb16976ccdb12d1278466e687f01431db8a5fb"
+  ],
+  "libnghttp2": [
+    "pool/main/libn/libnghttp2/libnghttp2_1.71.0_aarch64.deb",
+    "ae33e7b21e0636be8686b9b13a20e31267f047f69cb26b4befd70c9a9bae221e"
+  ],
+  "libnghttp3": [
+    "pool/main/libn/libnghttp3/libnghttp3_1.19.0_aarch64.deb",
+    "8bb6fa31f9281cd48047ec9a571cadf153538f5b38f0203ad7a4e221344b14a6"
+  ],
+  "libngtcp2": [
+    "pool/main/libn/libngtcp2/libngtcp2_1.26.0-1_aarch64.deb",
+    "b6323bea0e0c758092ebfda42fca02da224acd36ac220f50b3a8403a4624b705"
+  ],
+  "libogg": [
+    "pool/main/libo/libogg/libogg_1.3.6-1_aarch64.deb",
+    "4f1700a532f251ad3600f44f88cd764f1f6b0542d3343391117944b47a92802d"
+  ],
+  "libopus": [
+    "pool/main/libo/libopus/libopus_1.6.1_aarch64.deb",
+    "005a9335ce0ec0f510bbe6e0229c901d6f920cc375fcda56461e96cef70f8ff0"
+  ],
+  "liborc": [
+    "pool/main/libo/liborc/liborc_0.4.44_aarch64.deb",
+    "dee3318c3ad68cc437d6808c3f88ae89b381f4dc3b81f818f5066274924e02d3"
+  ],
+  "libpixman": [
+    "pool/main/libp/libpixman/libpixman_0.46.4-1_aarch64.deb",
+    "364b8c82ff68f8513930e5d413459fb7c52eccc7ba75a97a8c5a38760eee8d33"
+  ],
+  "libpng": [
+    "pool/main/libp/libpng/libpng_1.6.59_aarch64.deb",
+    "32d61f0b1a60cf7283aa3a80e288737493df2c6b84c8c749606b77c94a10f2b2"
+  ],
+  "libsamplerate": [
+    "pool/main/libs/libsamplerate/libsamplerate_0.2.2-4_aarch64.deb",
+    "521d46cc49557c00b2d5c107da1f86f0cdda8a3a3b84bd9958bd7fc52bec2dae"
+  ],
+  "libsasl": [
+    "pool/main/libs/libsasl/libsasl_2.1.28-4_aarch64.deb",
+    "6d983f0de30ddddac6afe27d60ae4d4404b553af4c834eb8d57b6740cef0bfe8"
+  ],
+  "libslirp": [
+    "pool/main/libs/libslirp/libslirp_4.9.7_aarch64.deb",
+    "2dd2c214bcec7f1125fcd4040606e72768c38010ba87ed9c0365193616ba7ada"
+  ],
+  "libsndfile": [
+    "pool/main/libs/libsndfile/libsndfile_1.2.2-3_aarch64.deb",
+    "1e1fb77b14ec26f3ff6ded069e9ec816ab7535ae5d074122c6727b0f59d8aff3"
+  ],
+  "libspice-server": [
+    "pool/main/libs/libspice-server/libspice-server_0.16.0-2_aarch64.deb",
+    "3bd6ce8c0bfd5809be377ec29a534131618e4b129997e1889c7f0dfe7d03b4ae"
+  ],
+  "libssh": [
+    "pool/main/libs/libssh/libssh_0.12.2-1_aarch64.deb",
+    "daf76878131226ab94e0c8227caa81373f3e3e92735fd48ef963bb412e02e5f6"
+  ],
+  "libssh2": [
+    "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
+    "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8"
+  ],
+  "libtasn1": [
+    "pool/main/libt/libtasn1/libtasn1_4.21.0_aarch64.deb",
+    "1d02de3a7e5ef4ff7d893597091176b8ddf135f1ddfacff951f76c18711a7342"
+  ],
+  "libunistring": [
+    "pool/main/libu/libunistring/libunistring_1.5_aarch64.deb",
+    "8853ca1421d6472046a0683d53084b26db1caa50a3aa2bf6422a1276c7dba69b"
+  ],
+  "libusb": [
+    "pool/main/libu/libusb/libusb_1.0.30_aarch64.deb",
+    "b8db930e478bf30e91a709da9ad2560b600a30ab2c0afd05d611b5d962a21b31"
+  ],
+  "libusbredir": [
+    "pool/main/libu/libusbredir/libusbredir_0.15.0_aarch64.deb",
+    "30577db7759dbc165b82ed089426da192e4eb278ea204e1216fe34e386b705c3"
+  ],
+  "libvorbis": [
+    "pool/main/libv/libvorbis/libvorbis_1.3.7-4_aarch64.deb",
+    "6bfd70c4b570b85594bd06116b75a6f8109ec58cbc123e938b630a6eefdedf4e"
+  ],
+  "ncurses": [
+    "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb",
+    "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99"
+  ],
+  "openssl": [
+    "pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+    "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368"
+  ],
+  "p11-kit": [
+    "pool/main/p/p11-kit/p11-kit_0.26.6_aarch64.deb",
+    "e6a305edbfcf6a907bd1f09bedbcbbb06ca7784116300bd297a769c971595424"
+  ],
+  "pcre2": [
+    "pool/main/p/pcre2/pcre2_10.49_aarch64.deb",
+    "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724"
+  ],
+  "pulseaudio": [
+    "pool/main/p/pulseaudio/pulseaudio_17.0-5_aarch64.deb",
+    "4e110e32007fee5aaf67cfa2f35ae67c11ed53f45da857d0def426e2ca66f8c8"
+  ],
+  "qemu-common": [
+    "pool/main/q/qemu-common/qemu-common_1:11.1.4_aarch64.deb",
+    "0e20a962c928a179fb1e580fb1a66070397186e3d5e26e578c45088f0a6c8690"
+  ],
+  "qemu-utils": [
+    "pool/main/q/qemu-utils/qemu-utils_1:11.1.4_aarch64.deb",
+    "b9d1896da6945183d243715c89b480a9ad901019229d4f25254cb75c3dd5158c"
+  ],
+  "zlib": [
+    "pool/main/z/zlib/zlib_1.4_aarch64.deb",
+    "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
+  ],
+  "zstd": [
+    "pool/main/z/zstd/zstd_1.6.0_aarch64.deb",
+    "c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a"
+  ]
+}

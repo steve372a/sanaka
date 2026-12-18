@@ -1,0 +1,360 @@
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1520,6 +1520,13 @@
+     CPUTLBEntryFull *full;
+     void *host;
+     int flags;
++    CPUTLBEntry *entry = tlb_entry(env_cpu(env), mmu_idx, addr);
++
++    /* Exact match excludes every special flag, including TLB_FORCE_SLOW.
++     * Use the ordinary non-faulting probe for misses and special pages. */
++    if (likely(tlb_read_idx(entry, access_type) == (addr & TARGET_PAGE_MASK))) {
++        return (void *)((uintptr_t)addr + entry->addend);
++    }
+ 
+     flags = probe_access_internal(env_cpu(env), addr, 0, access_type,
+                                   mmu_idx, true, &host, &full, 0, false);
+@@ -1664,7 +1671,9 @@
+ 
+     full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
+     flags = tlb_addr & (TLB_FLAGS_MASK & ~TLB_FORCE_SLOW);
+-    flags |= full->slow_flags[access_type];
++    if (unlikely(tlb_addr & TLB_FORCE_SLOW)) {
++        flags |= full->slow_flags[access_type];
++    }
+ 
+     if (likely(!maybe_resized)) {
+         /* Alignment has not been checked by tlb_fill_align. */
+--- a/accel/tcg/tb-hash.h
++++ b/accel/tcg/tb-hash.h
+@@ -38,17 +38,17 @@
+ 
+ static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
+ {
+-    vaddr tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
++    /* Mix higher page bits so modules spaced 16 MiB apart do not alias.
++     * Lookups and page invalidation must always select the same bucket. */
++    vaddr page = pc >> TARGET_PAGE_BITS;
++    return ((page ^ (page >> TB_JMP_PAGE_BITS) ^ (page >> 12))
++            << TB_JMP_PAGE_BITS) & TB_JMP_PAGE_MASK;
+ }
+ 
+ static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+ {
+-    vaddr tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+-           | (tmp & TB_JMP_ADDR_MASK));
++    vaddr tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
++    return tb_jmp_cache_hash_page(pc) | (tmp & TB_JMP_ADDR_MASK);
+ }
+ 
+ #else
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -43,6 +43,7 @@
+ #include "gdbstub/enums.h"
+ 
+ #include "hw/core/cpu.h"
++#include "hw/core/boards.h"
+ 
+ #include "tcg-accel-ops.h"
+ #include "tcg-accel-ops-mttcg.h"
+@@ -75,10 +76,92 @@
+     cpu_thread_signal_destroyed(cpu);
+ }
+ 
++/* The main event loop services IDE interrupts. Include its I/O workers
++ * during early boot, but leave already-created GPU threads alone. */
++void sanaka_boot_affinity(bool io);
++void sanaka_boot_affinity(bool io)
++{
++    static cpu_set_t io_allowed;
++    static int64_t io_deadline;
++    static __thread cpu_set_t allowed;
++    static __thread int64_t deadline;
++    static __thread unsigned ticks;
++    cpu_set_t fast;
++    unsigned capacity[CPU_SETSIZE], peak = 0;
++
++    if (deadline < 0 || (!io && (ticks++ & 127))) {
++        return;
++    }
++    if (deadline) {
++        if (g_get_monotonic_time() >= deadline) {
++            if (!sched_setaffinity(0, sizeof(allowed), &allowed)) {
++                deadline = -1;
++            }
++        }
++        return;
++    }
++    deadline = -1;
++    if (io && gettid() != getpid()) {
++        /* A worker spawned from the boosted main loop inherits its mask.
++         * Adopt the same expiry and restore the original mask on next I/O. */
++        int64_t until = qatomic_load_acquire(&io_deadline);
++        if (until > 0) {
++            allowed = io_allowed;
++            deadline = until;
++            if (g_get_monotonic_time() >= until &&
++                !sched_setaffinity(0, sizeof(allowed), &allowed)) {
++                deadline = -1;
++            }
++        } else {
++            deadline = 0;
++        }
++        return;
++    }
++    if (current_machine->smp.max_cpus > 2 ||
++        sched_getaffinity(0, sizeof(allowed), &allowed) || CPU_COUNT(&allowed) < 5) {
++        return;
++    }
++    CPU_ZERO(&fast);
++    for (int i = 0; i < CPU_SETSIZE; i++) {
++        char file[96];
++        FILE *fp;
++        int ok;
++        if (!CPU_ISSET(i, &allowed)) {
++            continue;
++        }
++        snprintf(file, sizeof(file), "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
++        fp = fopen(file, "r");
++        if (!fp) {
++            return;
++        }
++        ok = fscanf(fp, "%u", &capacity[i]);
++        fclose(fp);
++        if (ok != 1 || !capacity[i] || capacity[i] > 1024) {
++            return;
++        }
++        peak = MAX(peak, capacity[i]);
++    }
++    for (int i = 0; i < CPU_SETSIZE; i++) {
++        if (CPU_ISSET(i, &allowed) && capacity[i] * 4 >= peak * 3) {
++            CPU_SET(i, &fast);
++        }
++    }
++    if (CPU_COUNT(&fast) >= current_machine->smp.max_cpus + 1 &&
++        CPU_COUNT(&fast) < CPU_COUNT(&allowed) &&
++        !sched_setaffinity(0, sizeof(fast), &fast)) {
++        deadline = g_get_monotonic_time() + (io ? 20 : 90) * G_USEC_PER_SEC;
++        if (io) {
++            io_allowed = allowed;
++            qatomic_store_release(&io_deadline, deadline);
++        }
++    }
++}
++
+ int tcg_cpu_exec(CPUState *cpu)
+ {
+     int ret;
+     assert(tcg_enabled());
++    sanaka_boot_affinity(false);
+     cpu_exec_start(cpu);
+     ret = cpu_exec(cpu);
+     cpu_exec_end(cpu);
+--- a/block/file-posix.c
++++ b/block/file-posix.c
+@@ -151,6 +151,9 @@
+ 
+ typedef struct BDRVRawState {
+     int fd;
++    int64_t boot_until;
++    uint64_t boot_end;
++    unsigned boot_hints;
+     bool use_lock;
+     int type;
+     int open_flags;
+@@ -828,6 +831,9 @@
+ 
+     bs->supported_zero_flags = BDRV_REQ_MAY_UNMAP | BDRV_REQ_NO_FALLBACK;
+     if (S_ISREG(st.st_mode)) {
++        if (st.st_size >= 8 * MiB && !s->needs_alignment) {
++            s->boot_until = g_get_monotonic_time() + 90 * G_USEC_PER_SEC;
++        }
+         /* When extending regular files, we get zeros from the OS */
+         bs->supported_truncate_flags = BDRV_REQ_ZERO_WRITE;
+     }
+@@ -1840,11 +1846,14 @@
+     return offset;
+ }
+ 
++void sanaka_boot_affinity(bool io);
+ static int handle_aiocb_rw(void *opaque)
+ {
+     RawPosixAIOData *aiocb = opaque;
+     ssize_t nbytes;
+     char *buf;
++
++    sanaka_boot_affinity(true);
+ 
+     if (!(aiocb->aio_type & QEMU_AIO_MISALIGNED)) {
+         /*
+@@ -1920,6 +1929,20 @@
+ 
+ out:
+     if (nbytes == aiocb->aio_nbytes) {
++        /* On the I/O worker only. Detect sequential physical reads through
++         * raw or qcow2, never cache guest bytes or alter write/flush policy. */
++        BDRVRawState *s = aiocb->bs->opaque;
++        if (aiocb->aio_type == QEMU_AIO_READ && nbytes >= 4096 &&
++            s->boot_until && qatomic_read(&s->boot_hints) < 128 &&
++            g_get_monotonic_time() < s->boot_until) {
++            uint64_t end = aiocb->aio_offset + nbytes;
++            uint64_t prev = qatomic_xchg(&s->boot_end, end);
++            if (prev && prev == aiocb->aio_offset &&
++                (prev >> 17) != (end >> 17) &&
++                qatomic_fetch_inc(&s->boot_hints) < 128) {
++                posix_fadvise(aiocb->aio_fildes, end, 128 * KiB, POSIX_FADV_WILLNEED);
++            }
++        }
+         return 0;
+     } else if (nbytes >= 0 && nbytes < aiocb->aio_nbytes) {
+         if (aiocb->aio_type & QEMU_AIO_WRITE) {
+--- a/system/runstate.c
++++ b/system/runstate.c
+@@ -945,12 +945,14 @@
+ void sanaka_boot_start(void);
+ void sanaka_boot_stop(void);
+ 
++void sanaka_boot_affinity(bool io);
+ int qemu_main_loop(void)
+ {
+     int status = EXIT_SUCCESS;
+     sanaka_boot_start();
+ 
+     while (!main_loop_should_exit(&status)) {
++        sanaka_boot_affinity(true);
+         main_loop_wait(false);
+     }
+ 
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -58,6 +58,7 @@
+ DEF_HELPER_FLAGS_3(raise_interrupt, TCG_CALL_NO_WG, noreturn, env, int, int)
+ DEF_HELPER_FLAGS_2(raise_exception, TCG_CALL_NO_WG, noreturn, env, int)
+ DEF_HELPER_FLAGS_1(icebp, TCG_CALL_NO_WG, noreturn, env)
++DEF_HELPER_3(sanaka_rep, i32, env, int, int)
+ DEF_HELPER_3(boundw, void, env, tl, int)
+ DEF_HELPER_3(boundl, void, env, tl, int)
+ 
+--- a/target/i386/tcg/mem_helper.c
++++ b/target/i386/tcg/mem_helper.c
+@@ -25,6 +25,65 @@
+ #include "qemu/atomic128.h"
+ #include "tcg/tcg.h"
+ #include "helper-tcg.h"
++#include "accel/tcg/probe.h"
++#include "exec/target_page.h"
++
++/* Forward REP with flat 32/64-bit addressing. Stop at any special TLB entry.
++ * Preserve order and element width even for aliases and concurrent accesses. */
++uint32_t helper_sanaka_rep(CPUX86State *env, int op, int idx)
++{
++    bool copy = op & 4;
++    target_ulong addr_mask = (op & 8) ? UINT32_MAX : (target_ulong)-1;
++    int shift = op & 3, mask = (1 << shift) - 1;
++    target_ulong dst = env->regs[R_EDI] & addr_mask;
++    target_ulong src = env->regs[R_ESI] & addr_mask;
++    target_ulong cx = env->regs[R_ECX] & addr_mask;
++    target_ulong count = MIN(cx, 65536u >> shift);
++    if (env->df != 1 || ((dst | (copy ? src : 0)) & mask)) {
++        return 0;
++    }
++    smp_mb();
++    while (count) {
++        size_t n = MIN(count, (TARGET_PAGE_SIZE - (dst & ~TARGET_PAGE_MASK)) >> shift);
++        void *r = NULL, *w;
++        if (copy) {
++            n = MIN(n, (TARGET_PAGE_SIZE - (src & ~TARGET_PAGE_MASK)) >> shift);
++            r = tlb_vaddr_to_host(env, src, MMU_DATA_LOAD, idx);
++            if (!r) {
++                break;
++            }
++        }
++        w = tlb_vaddr_to_host(env, dst, MMU_DATA_STORE, idx);
++        if (!w) {
++            break;
++        }
++#define REP_ELEMENTS(T) do {                                           \
++        T *from = r, *to = w;                                         \
++        for (size_t i = 0; i < n; i++) {                              \
++            T v = copy ? qatomic_load_acquire(&from[i]) : env->regs[R_EAX]; \
++            qatomic_store_release(&to[i], v);                         \
++        }                                                             \
++    } while (0)
++        switch (shift) {
++        case 0: REP_ELEMENTS(uint8_t); break;
++        case 1: REP_ELEMENTS(uint16_t); break;
++        case 2: REP_ELEMENTS(uint32_t); break;
++        case 3: REP_ELEMENTS(uint64_t); break;
++        }
++#undef REP_ELEMENTS
++        if (copy) {
++            src = (src + (n << shift)) & addr_mask;
++            env->regs[R_ESI] = src;
++        }
++        dst = (dst + (n << shift)) & addr_mask;
++        env->regs[R_EDI] = dst;
++        cx -= n;
++        env->regs[R_ECX] = cx;
++        count -= n;
++    }
++    smp_mb();
++    return count == 0 && cx != 0;
++}
+ 
+ void helper_boundw(CPUX86State *env, target_ulong a0, int v)
+ {
+--- a/target/i386/tcg/translate.c
++++ b/target/i386/tcg/translate.c
+@@ -1316,6 +1316,7 @@
+ {
+     TCGLabel *last = gen_new_label();
+     TCGLabel *loop = gen_new_label();
++    TCGLabel *resume = NULL;
+     TCGLabel *done = gen_new_label();
+ 
+     target_ulong cx_mask = MAKE_64BIT_MASK(0, 8 << s->aflag);
+@@ -1351,6 +1352,22 @@
+     gen_update_cc_op(s);
+     tcg_set_insn_start_param(s->base.insn_start, 1, CC_OP_DYNAMIC);
+ 
++    if (can_loop && !s->base.plugin_enabled && !ADDSEG(s) && s->override < 0 &&
++        ((CODE64(s) && s->aflag == MO_64) ||
++         (!CODE64(s) && CODE32(s) && PE(s) && !VM86(s) && s->aflag == MO_32)) &&
++        (fn == gen_movs || fn == gen_stos)) {
++        TCGLabel *small = gen_new_label();
++        TCGv_i32 more = tcg_temp_new_i32();
++        int op = ot | (fn == gen_movs ? 4 : 0) | (s->aflag == MO_32 ? 8 : 0);
++        resume = gen_new_label();
++        tcg_gen_brcondi_tl(TCG_COND_LTU, gen_ext_tl(NULL, cpu_regs[R_ECX], s->aflag, false),
++                           64, small);
++        gen_helper_sanaka_rep(more, tcg_env, tcg_constant_i32(op),
++                              tcg_constant_i32(s->mem_index));
++        tcg_gen_brcondi_i32(TCG_COND_NE, more, 0, resume);
++        gen_set_label(small);
++    }
++
+     /* Any iteration at all?  */
+     tcg_gen_brcondi_tl(TCG_COND_TSTEQ, cpu_regs[R_ECX], cx_mask, done);
+ 
+@@ -1390,10 +1407,15 @@
+ 
+     if (can_loop) {
+         tcg_gen_subi_tl(cx_next, cx_next, 1);
+-        tcg_gen_brcondi_tl(TCG_COND_TSTNE, cx_next, REP_MAX, loop);
++        /* A first write can dirty a page. Retry direct RAM after at most
++         * 64 scalar elements, keeping QEMU's normal RF/interrupt exit. */
++        tcg_gen_brcondi_tl(TCG_COND_TSTNE, cx_next, resume ? 63 : REP_MAX, loop);
+         tcg_gen_brcondi_tl(TCG_COND_TSTEQ, cx_next, cx_mask, last);
+     }
+ 
++    if (resume) {
++        gen_set_label(resume);
++    }
+     /*
+      * Traps or interrupts set RF_MASK if they happen after any iteration
+      * but the last.  Set it here before giving the main loop a chance to

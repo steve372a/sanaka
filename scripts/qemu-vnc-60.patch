@@ -1,0 +1,221 @@
+diff --git a/ui/vnc.c b/ui/vnc.c
+index 656768f..80e85c9 100644
+--- a/ui/vnc.c
++++ b/ui/vnc.c
+@@ -37,6 +37,7 @@
+ #include "qemu/option.h"
+ #include "qemu/sockets.h"
+ #include "qemu/timer.h"
++#include "qemu/bswap.h"
+ #include "authz/list.h"
+ #include "qemu/config-file.h"
+ #include "qapi/qapi-emit-events.h"
+@@ -58,8 +59,11 @@
+ #include "io/dns-resolver.h"
+ #include "monitor/monitor.h"
+ 
+-#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT
+-#define VNC_REFRESH_INTERVAL_INC  50
++#define VNC_REFRESH_HZ 60
++#define VNC_REFRESH_PERIOD_NS (NANOSECONDS_PER_SECOND / VNC_REFRESH_HZ)
++#define VNC_REFRESH_INTERVAL_BASE (1000 / VNC_REFRESH_HZ)
++#define VNC_REFRESH_HOLD_NS (250 * SCALE_MS)
++#define VNC_REFRESH_IDLE_MS 100
+ #define VNC_REFRESH_INTERVAL_MAX  GUI_REFRESH_INTERVAL_IDLE
+ static const struct timeval VNC_REFRESH_STATS = { 0, 500000 };
+ static const struct timeval VNC_REFRESH_LOSSY = { 2, 0 };
+@@ -650,6 +654,18 @@ static void vnc_set_area_dirty(DECLARE_BITMAP(dirty[VNC_MAX_HEIGHT],
+     }
+ }
+ 
++/* Input and asynchronous damage should wake an idle listener. Do not
++ * postpone an earlier deadline or feed the timer from its own callback. */
++static void vnc_wake_display(VncDisplay *vd)
++{
++    vd->active_until_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) +
++                          VNC_REFRESH_HOLD_NS;
++    if (vd->dcl.update_interval > VNC_REFRESH_INTERVAL_BASE + 1) {
++        vd->next_refresh_ns = 0;
++        qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_BASE);
++    }
++}
++
+ static void vnc_dpy_update(DisplayChangeListener *dcl,
+                            int x, int y, int w, int h)
+ {
+@@ -657,6 +673,10 @@ static void vnc_dpy_update(DisplayChangeListener *dcl,
+     struct VncSurface *s = &vd->guest;
+ 
+     vnc_set_area_dirty(s->dirty, vd, x, y, w, h);
++    if (!vd->polling_surface && !QTAILQ_EMPTY(&vd->clients) &&
++        vd->dcl.update_interval > VNC_REFRESH_INTERVAL_BASE + 1) {
++        vnc_wake_display(vd);
++    }
+ }
+ 
+ void vnc_framebuffer_update(VncState *vs, int x, int y, int w, int h,
+@@ -922,6 +942,28 @@ static void vnc_write_pixels_generic(VncState *vs,
+     }
+ }
+ 
++/* The Android viewer negotiates little-endian RGB565. Batch a scanline
++ * in bounded chunks instead of growing the output buffer for every pixel.
++ * Keep all other pixel formats and the cursor on the normal RFB path. */
++static void vnc_write_pixels_rgb565(VncState *vs, void *src, int size)
++{
++    const uint32_t *pixels = src;
++    uint16_t packed[1024];
++    int count = size / sizeof(*pixels);
++
++    while (count > 0) {
++        int n = MIN(count, (int)ARRAY_SIZE(packed));
++        for (int i = 0; i < n; i++) {
++            uint32_t p = pixels[i];
++            packed[i] = cpu_to_le16(((p >> 8) & 0xf800) |
++                                    ((p >> 5) & 0x07e0) | ((p >> 3) & 31));
++        }
++        vnc_write(vs, packed, n * sizeof(*packed));
++        pixels += n;
++        count -= n;
++    }
++}
++
+ int vnc_raw_send_framebuffer_update(VncState *vs, int x, int y, int w, int h)
+ {
+     int i;
+@@ -2049,6 +2091,7 @@ static void framebuffer_update_request(VncState *vs, uint8_t incremental,
+         }
+     } else {
+         vs->update = VNC_STATE_UPDATE_FORCE;
++        vnc_wake_display(vs->vd);
+         vnc_set_area_dirty(vs->dirty, vs->vd, x, y, w, h);
+         if (vnc_has_feature(vs, VNC_FEATURE_RESIZE_EXT)) {
+             vnc_desktop_resize_ext(vs, 0);
+@@ -2219,7 +2262,12 @@ static void set_pixel_conversion(VncState *vs)
+         vs->write_pixels = vnc_write_pixels_copy;
+         vnc_hextile_set_pixel_conversion(vs, 0);
+     } else {
+-        vs->write_pixels = vnc_write_pixels_generic;
++        const PixelFormat *pf = &vs->client_pf;
++        bool rgb565 = vs->client_endian == G_LITTLE_ENDIAN &&
++                      pf->bits_per_pixel == 16 && pf->rmax == 31 &&
++                      pf->gmax == 63 && pf->bmax == 31 &&
++                      pf->rshift == 11 && pf->gshift == 5 && pf->bshift == 0;
++        vs->write_pixels = rgb565 ? vnc_write_pixels_rgb565 : vnc_write_pixels_generic;
+         vnc_hextile_set_pixel_conversion(vs, 1);
+     }
+ }
+@@ -2384,7 +2432,7 @@ static int protocol_client_msg(VncState *vs, uint8_t *data, size_t len)
+     VncDisplay *vd = vs->vd;
+ 
+     if (data[0] > 3) {
+-        qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_BASE);
++        vnc_wake_display(vd);
+     }
+ 
+     switch (data[0]) {
+@@ -3245,21 +3293,52 @@ static int vnc_refresh_server_surface(VncDisplay *vd)
+     return has_dirty;
+ }
+ 
++/* gui_update rearms its millisecond timer after the refresh callback.
++ * Track absolute deadlines so rendering time and rounding do not accumulate.
++ * Skip missed periods instead of running catch-up frames under load. */
++static void vnc_schedule_refresh(VncDisplay *vd, int64_t start, bool changed)
++{
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++
++    if (changed) {
++        vd->active_until_ns = now + VNC_REFRESH_HOLD_NS;
++    }
++    if (now >= vd->active_until_ns) {
++        vd->next_refresh_ns = 0;
++        vd->dcl.update_interval = MIN(VNC_REFRESH_IDLE_MS,
++                                     MAX(1, vd->dcl.update_interval) * 2);
++        return;
++    }
++    if (!vd->next_refresh_ns || start - vd->next_refresh_ns >= VNC_REFRESH_PERIOD_NS) {
++        vd->next_refresh_ns = start;
++    }
++    vd->next_refresh_ns += VNC_REFRESH_PERIOD_NS;
++    if (vd->next_refresh_ns <= now) {
++        vd->next_refresh_ns = now + VNC_REFRESH_PERIOD_NS;
++    }
++    vd->dcl.update_interval = MAX(1, vd->next_refresh_ns / SCALE_MS - now / SCALE_MS);
++}
++
+ static void vnc_refresh(DisplayChangeListener *dcl)
+ {
+     VncDisplay *vd = container_of(dcl, VncDisplay, dcl);
+     VncState *vs, *vn;
+     int has_dirty, rects = 0;
++    int64_t start = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+ 
+     if (QTAILQ_EMPTY(&vd->clients)) {
++        vd->next_refresh_ns = 0;
++        vd->active_until_ns = 0;
+         qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_MAX);
+         return;
+     }
+ 
++    vd->polling_surface = true;
+     qemu_console_hw_update(vd->dcl.con);
++    vd->polling_surface = false;
+ 
+     if (vnc_trylock_display(vd)) {
+-        qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_BASE);
++        vnc_schedule_refresh(vd, start, true);
+         return;
+     }
+ 
+@@ -3271,17 +3350,7 @@ static void vnc_refresh(DisplayChangeListener *dcl)
+         /* vs might be free()ed here */
+     }
+ 
+-    if (has_dirty && rects) {
+-        vd->dcl.update_interval /= 2;
+-        if (vd->dcl.update_interval < VNC_REFRESH_INTERVAL_BASE) {
+-            vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+-        }
+-    } else {
+-        vd->dcl.update_interval += VNC_REFRESH_INTERVAL_INC;
+-        if (vd->dcl.update_interval > VNC_REFRESH_INTERVAL_MAX) {
+-            vd->dcl.update_interval = VNC_REFRESH_INTERVAL_MAX;
+-        }
+-    }
++    vnc_schedule_refresh(vd, start, has_dirty || rects);
+ }
+ 
+ static void vnc_connect(VncDisplay *vd, QIOChannelSocket *sioc,
+@@ -3330,7 +3399,7 @@ static void vnc_connect(VncDisplay *vd, QIOChannelSocket *sioc,
+         }
+     }
+     trace_vnc_client_setup(vs, sioc, websocket, vs->auth, vs->subauth);
+-    qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_BASE);
++    vnc_wake_display(vd);
+     qio_channel_set_blocking(vs->ioc, false, &error_abort);
+     g_clear_handle_id(&vs->ioc_tag, g_source_remove);
+     if (websocket) {
+@@ -3426,7 +3495,7 @@ static void vmstate_change_handler(void *opaque, bool running, RunState state)
+     if (state != RUN_STATE_RUNNING) {
+         return;
+     }
+-    qemu_console_listener_set_refresh(&vd->dcl, VNC_REFRESH_INTERVAL_BASE);
++    vnc_wake_display(vd);
+ }
+ 
+ static bool vnc_display_open(VncDisplay *vd, Error **errp);
+diff --git a/ui/vnc.h b/ui/vnc.h
+index 88293ef..aac45aa 100644
+--- a/ui/vnc.h
++++ b/ui/vnc.h
+@@ -145,6 +145,9 @@ struct VncDisplay
+     QIONetListener *wslistener;
+     DisplaySurface *ds;
+     DisplayChangeListener dcl;
++    int64_t next_refresh_ns;
++    int64_t active_until_ns;
++    bool polling_surface;
+     kbd_layout_t *kbd_layout;
+     int lock_key_sync;
+     Notifier led_notifier;

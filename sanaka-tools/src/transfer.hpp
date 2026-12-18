@@ -1,0 +1,135 @@
+// Resolve only real filesystem destinations. Never use a window title as a path.
+static bool directory(const wstring &path){
+    DWORD attr=GetFileAttributesW(path.c_str());return attr!=INVALID_FILE_ATTRIBUTES && (attr&FILE_ATTRIBUTE_DIRECTORY);
+}
+static wstring leaf(const wstring &name){
+    check(!name.empty() && name.back()!=L'.' && name.back()!=L' ' && name.find_first_of(L"\\/:*?\"<>|")==wstring::npos);
+    for(auto c:name)check(c>=32);
+    wstring base=name.substr(0,name.find(L'.'));CharUpperBuffW(&base[0],base.size());
+    check(base!=L"CON" && base!=L"NUL" && base!=L"AUX" && base!=L"PRN" &&
+        !(base.size()==4 && (base.substr(0,3)==L"COM"||base.substr(0,3)==L"LPT") && iswdigit(base[3])));
+    return name;
+}
+static wstring child(wstring base,const wstring &name){
+    if(base.back()!=L'\\')base+=L'\\';
+    base+=leaf(name);check(base.size()<MAX_PATH);return base;
+}
+static wstring windowClass(HWND h){wchar_t b[128]={};GetClassNameW(h,b,128);return b;}
+static wstring folder(const vector<string> &args,vector<wstring> *selected=NULL){
+    check(args.size()==4);
+    POINT p={LONG(atof(args[2].c_str())*(GetSystemMetrics(SM_CXSCREEN)-1)),LONG(atof(args[3].c_str())*(GetSystemMetrics(SM_CYSCREEN)-1))};
+    bool paste=args[1]=="paste";
+    HWND hit=WindowFromPoint(p),wnd=paste?GetForegroundWindow():GetAncestor(hit,GA_ROOT);
+    wstring cls=windowClass(wnd),base;
+    if(cls==L"Progman"||cls==L"WorkerW"){
+        wchar_t desktop[MAX_PATH];check(SUCCEEDED(SHGetFolderPathW(NULL,CSIDL_DESKTOPDIRECTORY,NULL,0,desktop)));base=desktop;
+    }else if(cls==L"CabinetWClass"||cls==L"ExploreWClass"){
+        auto windows=Value::create(L"Shell.Application").get(L"Windows");long count=windows.get(L"Count").integer();
+        for(long i=0;i<count;i++)try{
+            auto w=windows.get(L"Item",{i});if((HWND)w.get(L"HWND").integer()!=wnd)continue;
+            auto doc=w.get(L"Document");base=doc.get(L"Folder").get(L"Self").get(L"Path").text();
+            if(selected){auto items=doc.get(L"SelectedItems");long n=items.get(L"Count").integer();
+                for(long j=0;j<n;j++)selected->push_back(items.get(L"Item",{j}).get(L"Path").text());}
+            break;
+        }catch(...){}
+    }
+    check(directory(base));if(paste)return base;
+    wstring target=windowClass(hit);
+    check(target==L"SysListView32"||target==L"SHELLDLL_DefView"||target==L"DirectUIHWND");
+    if(selected && !selected->empty())return base;
+    IAccessible *acc=NULL;Value id;
+    if(SUCCEEDED(AccessibleObjectFromPoint(p,&acc,&id)) && acc){
+        Value owner;owner.vt=VT_DISPATCH;owner.pdispVal=acc;
+        long last=0;
+        if(selected)acc->get_accChildCount(&last);else if(id.vt==VT_I4)last=id.lVal;
+        for(long j=selected?1:last;j>0 && j<=last && j<=8192;j++){
+            Value item(j),state;
+            if(selected && (FAILED(acc->get_accState(item,&state)) || !(state.lVal&STATE_SYSTEM_SELECTED)))continue;
+            BSTR name=NULL;if(FAILED(acc->get_accName(item,&name))||!name)continue;
+            wstring label=name;SysFreeString(name);if(label.empty())continue;
+            wstring path=child(base,label);
+            if(!selected){check(directory(path));return path;}
+            if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES){
+                WIN32_FIND_DATAW data;HANDLE h=FindFirstFileW((path+L".*").c_str(),&data);
+                if(h==INVALID_HANDLE_VALUE)continue;
+                wstring match=data.cFileName;bool ambiguous=FindNextFileW(h,&data);FindClose(h);
+                if(ambiguous)continue;
+                path=child(base,match);
+            }
+            selected->push_back(path);
+        }
+    }return base;
+}
+struct Entry{wstring path,name;bool dir;};
+static void collect(const wstring &path,const wstring &name,vector<Entry> &items,unsigned long long &total){
+    WIN32_FILE_ATTRIBUTE_DATA data;check(items.size()<100000 && GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data));
+    check(!(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT));bool dir=data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY;
+    items.push_back({path,name,dir});
+    if(!dir){total+=((unsigned long long)data.nFileSizeHigh<<32)+data.nFileSizeLow;return;}
+    WIN32_FIND_DATAW f;HANDLE h=FindFirstFileW((path+L"\\*").c_str(),&f);check(h!=INVALID_HANDLE_VALUE);
+    try{do{
+        wstring sub=f.cFileName;if(sub!=L"." && sub!=L"..")collect(child(path,sub),name+L"/"+sub,items,total);
+    }while(FindNextFileW(h,&f));check(GetLastError()==ERROR_NO_MORE_FILES);}
+    catch(...){FindClose(h);throw;}FindClose(h);
+}
+static vector<wstring> clipboardFiles(){
+    vector<wstring> paths;if(!OpenClipboard(NULL))return paths;
+    HDROP drop=(HDROP)GetClipboardData(CF_HDROP);
+    if(drop){UINT n=DragQueryFileW(drop,0xffffffff,NULL,0);
+        for(UINT i=0;i<n;i++){wchar_t path[MAX_PATH];if(DragQueryFileW(drop,i,NULL,0)<MAX_PATH && DragQueryFileW(drop,i,path,MAX_PATH))paths.push_back(path);}}
+    CloseClipboard();return paths;
+}
+static void upload(const Channel &ch,const vector<wstring> &paths,string mode){
+    try{
+        check(!paths.empty());vector<Entry> entries;unsigned long long total=0;
+        for(auto &p:paths)collect(p,leaf(p.substr(p.find_last_of(L'\\')+1)),entries,total);
+        auto id=ch.request("begin/"+mode+"/"+number(total),"POST");
+        for(auto &e:entries)ch.request((e.dir?"dir/":"file/")+id,"POST","X-Name: "+encode(e.name)+"\r\n",e.dir?L"":e.path);
+        ch.request("commit/"+id+"/"+mode,"POST");
+    }catch(...){ch.request("cancel","POST");}
+}
+static void download(const Channel &ch,const vector<string> &args,const vector<string> &lines){
+    wstring dest=folder(args),stage=child(dest,L".Sanaka-"+leaf(wide(args[0])));
+    check(lines.size()>1 && CreateDirectoryW(stage.c_str(),NULL));
+    SetFileAttributesW(stage.c_str(),FILE_ATTRIBUTE_HIDDEN);
+    vector<Entry> made,roots;size_t moved=0;
+    try{
+        for(size_t i=1;i<lines.size();i++){
+            bool dir=lines[i][0]=='d';check(dir||lines[i][0]=='f');
+            wstring path=stage,name=decode(lines[i].substr(2));auto parts=split(utf8(name),'/');check(!parts.empty());
+            for(auto &part:parts){DWORD attr=GetFileAttributesW(path.c_str());check(attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_REPARSE_POINT));path=child(path,wide(part));}
+            if(dir)check(CreateDirectoryW(path.c_str(),NULL));
+            else ch.request("get/"+args[0]+"/"+number(i-1),"GET","",path);
+            made.push_back({path,name,dir});if(parts.size()==1)roots.push_back(made.back());
+        }
+        for(auto &r:roots)check(GetFileAttributesW(child(dest,r.name).c_str())==INVALID_FILE_ATTRIBUTES);
+        for(auto &r:roots){check(MoveFileW(r.path.c_str(),child(dest,r.name).c_str()));moved++;}
+    }catch(...){
+        while(moved){auto &r=roots[--moved];MoveFileW(child(dest,r.name).c_str(),r.path.c_str());}
+        for(auto it=made.rbegin();it!=made.rend();++it){if(it->dir)RemoveDirectoryW(it->path.c_str());else DeleteFileW(it->path.c_str());}
+        RemoveDirectoryW(stage.c_str());throw;
+    }RemoveDirectoryW(stage.c_str());
+}
+static DWORD WINAPI fileWorker(void *arg){
+    CoInitialize(NULL);auto &ch=*(Connection*)arg;DWORD last=GetClipboardSequenceNumber();
+    while(WaitForSingleObject(stop,100)==WAIT_TIMEOUT)try{
+        string reply=ch.request("poll");InterlockedExchange(&filesOnline,1);
+        if(reply.empty()||reply=="noclip"){
+            DWORD current=GetClipboardSequenceNumber();
+            if(last!=current && reply.empty() && IsClipboardFormatAvailable(CF_HDROP))upload(ch,clipboardFiles(),"copy");
+            last=current;continue;
+        }
+        auto lines=split(reply,'\n');auto args=split(lines.at(0),' ');check(args.size()==4);
+        if(args[0]=="hover"){
+            bool valid=false;try{folder(args);valid=true;}catch(...){}
+            ch.request("hover/"+args[1]+(valid?"/ok":"/no"),"POST");
+        }else if(args[0]=="export"){
+            vector<wstring> selected;try{folder(args,&selected);}catch(...){selected.clear();}
+            upload(ch,selected,"drag");
+        }else{
+            bool ok=false;try{download(ch,args,lines);ok=true;}catch(...){}
+            ch.request("done/"+args[0]+(ok?"/ok":"/failed"),"POST");
+        }
+    }catch(...){InterlockedExchange(&filesOnline,0);WaitForSingleObject(stop,1500);}
+    CoUninitialize();return 0;
+}

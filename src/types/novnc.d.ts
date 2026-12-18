@@ -13,7 +13,10 @@ declare module '@novnc/novnc' {
     background: string;
     qualityLevel: number;
     compressionLevel: number;
+    focus(options?: FocusOptions): void;
 
+    sendKey(keysym:number,code?:string,down?:boolean):void;
+    sendCtrlAltDel():void;
     disconnect(): void;
     sendCredentials(credentials: { password?: string }): void;
   }

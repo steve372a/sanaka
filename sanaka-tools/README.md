@@ -2,84 +2,17 @@
 
 `sanaka-tools` 是 Sanaka 的客户机增强工具项目。
 
-当前第一版目标：
+Windows 2000 到 Windows 11 使用同一份原生 Win32 客户端，不依赖 .NET Framework。登录时 Doctor 每次开机检查一次驱动。右键任务栏小鱼可以关闭开机检查或手动检查。安装程序只为匹配的设备安装驱动，保留 Windows 驱动签名检查。Windows 7 还会尝试启用 Aero。
 
-- 语言：`C89`
-- 平台：`Win32`
-- 系统：`Windows XP` 到 `Windows 11+`
-- 功能：纯文本剪贴板共享客户端
-- 连接方式：先连接宿主机固定 bootstrap 端口，再获取真实剪贴板会话端口
+实时共享使用 COM1 和 Windows 的本地临时目录，无需网卡。登录 Windows 后在 Sanaka 中开启共享，资源管理器将显示一个新盘符，优先使用 S:。默认双向同步，删除也会同步。请等待传输完成再断开。异常中断时，未清理的副本位于 Windows 的 %TEMP% 下以 Sanaka- 开头的目录。请为两端预留所需空间。
 
-当前目录结构：
+无法连接增强功能时可以手动选择共享 U 盘。先安全弹出，再在 Sanaka 断开以同步文件。FAT32 单文件须小于 4 GiB。宿主和客体同时修改过的文件将另存冲突副本。Windows 2000 没有随附的 NetKVM 驱动，可选择 RTL8139。双向拖放仍需用户网络。
 
-- `src/`
-  - 原生 Win32 客户端源码
-- `scripts/`
-  - 仅保留一个 Windows PowerShell 构建入口
-- `installer/`
-  - NSIS 安装器脚本
-- `dist/`
-  - 编译产物
+## 构建
 
-当前实现阶段：
+设置 `SANAKA_VMWARE_PACKAGES` 指向本地驱动缓存目录。将 Fedora virtio-win 0.1.173-2 光盘的 NetKVM 目录复制到缓存根目录，将 0.1.266-1 光盘的 NetKVM 和 virtio-win_license.txt 放入缓存下的 modern 目录。构建脚本校验签名目录并提取原厂 VMware Tools 9.4.10 和 Microsoft Update Catalog 9.17.11.4 的显示驱动。请确认第三方驱动的使用和再分发许可。
 
-- 已改为 bootstrap 握手模式（默认 `10.0.2.2:7935`）
-- 已接入 Sanaka 工具盘生成逻辑
-- 已收口为单一 PowerShell 构建入口
-- 已提供 NSIS 安装器脚本
-- Windows 侧可自动搜索整机的 `MinGW32` 和 `NSIS`
-- 已带托盘菜单：状态、端口、退出
-- 已加入 Linux 工具镜像骨架（`sanaka-tools/linux/`）
-
-## Linux 工具镜像骨架
-
-当前仓库已加入 Linux 增强功能镜像源目录：
-
-```text
-sanaka-tools/linux/
-```
-
-目前已提供：
-
-- `install.sh`
-- `uninstall.sh`
-- `README.txt`
-- `bin/sanaka-clipboard`
-- `bin/start.sh`
-- `share/*.desktop`
-- `config/sanaka-clipboard.ini`
-
-说明：
-
-- 当前 Linux 版已带一个原生 C 客户端实现
-- 图形剪贴板优先尝试 `wl-paste/wl-copy`、`xclip`、`xsel`
-- 纯控制台 Linux 会尝试把宿主机文本注入当前活动 tty
-- 已能生成 `iso/sanaka-tools-linux.iso`
-- Linux 工具镜像可以同时放 `amd64` / `aarch64` 两个二进制，安装时自动选择
-- 纯控制台 Linux 当前重点保证 `宿主机 -> 客户机` 文本可用
-- Linux 客户机程序现在已经实现了 bootstrap / bridge 协议，不再只是占位 stub
-- Linux 安装器会带上 `doctor.sh`，`start.sh` 每次启动前都会自动跑一次修复
-- Linux `doctor.sh` 在交互终端里会先询问是否安装缺失依赖，非交互场景只记录日志
-- Linux shell 文案已支持 `zh-CN` / `en-US`，且在非 UTF-8 中文环境下默认回退英文
-- Linux 原生构建：`sh sanaka-tools/linux/src/build.sh`
-- Linux 双架构一键构建：`SANAKA_TARGET_ARCH=all sh sanaka-tools/linux/src/build.sh`
-- macOS 上可直接用 `zig cc` 交叉编译这两个 Linux ELF
-- macOS 如不想装 `zig`，也可尝试：`sh sanaka-tools/linux/src/build-podman.sh`
-
-## 本地构建
-
-在 Windows PowerShell 中运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\sanaka-tools\scripts\build-installer-xp.ps1
-```
-
-脚本会：
-
-- 自动搜索整台电脑上的 `MinGW32 gcc`
-- 自动搜索整台电脑上的 `makensis.exe`
-- 编译 `sanaka_clipboard.exe`
-- 生成 `setup.exe`
+使用带 GCC、G++、windres 的 32 位 MinGW、NSIS 和 Windows PowerShell 执行 `scripts/build-installer-xp.ps1`，再用安装了 pycdlib 的 Python 执行 `scripts/build-iso.py`。桌面宿主机专用的文件选择助手由 .NET 编译器单独生成，不放入客户机光盘。
 
 ## 安装器
 

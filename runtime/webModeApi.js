@@ -37,6 +37,7 @@ const webModeApiSpec = {
     stopMachine: { type: 'invoke', channel: 'runtime:stop-machine' },
     forceStopMachine: { type: 'invoke', channel: 'runtime:force-stop-machine' },
     resetMachine: { type: 'invoke', channel: 'runtime:reset-machine', argStyle: 'passthrough-single' },
+    snapshot: { type: 'invoke', channel: 'runtime:snapshot', argStyle: 'passthrough-single' },
     changeMedia: { type: 'invoke', channel: 'runtime:change-media', argStyle: 'passthrough-single' },
     mountBundledTestNetIso: { type: 'invoke', channel: 'runtime:mount-bundled-testnet-iso' },
     mountSanakaToolsIso: { type: 'invoke', channel: 'runtime:mount-sanaka-tools-iso' },

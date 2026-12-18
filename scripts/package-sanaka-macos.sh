@@ -29,6 +29,7 @@ resolve_qemu_build_dir() {
   fi
 
   candidates+=(
+    "$REPO_ROOT/release/display60/qemu/build-sanaka"
     "$HOME/sanaka/qemu/macos"
     "/Volumes/sks/src/qemu-11.0.1/build-sanaka"
     "/Volumes/sks/src/qemu-stage/build-sanaka"

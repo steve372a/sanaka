@@ -1,0 +1,80 @@
+.core-policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--text);
+  min-width: 0;
+  grid-column: 1 / -1;
+}
+.core-policy .core-policy__tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 4px;
+  border-radius: 21px;
+  background: var(--surface-container-low);
+}
+.core-policy .core-policy__tabs button, .core-policy .core-policy__summary button {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  padding: 10px 2px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  border: 0;
+  border-radius: 17px;
+  background: transparent;
+  min-width: 0;
+  white-space: normal;
+}
+.core-policy .core-policy__tabs button[aria-pressed='true'], .core-policy [data-on='true'] {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.core-policy__summary, .core-policy__actions, .core-policy__chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.core-policy__summary { justify-content: space-between; font-size: 13px; }
+.core-policy .core-policy__summary button { color: var(--primary); padding: 6px 12px; min-height: 36px; }
+.core-policy__summary span, .core-policy small { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.core-policy__chips span {
+  min-width: 29px;
+  line-height: 29px;
+  text-align: center;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--surface-container-low);
+  color: var(--muted);
+}
+.core-policy__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.core-policy__tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 4px;
+  min-height: 50px;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: var(--surface-container-low);
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+.core-policy__tile[data-on='true'] { border-color: var(--primary); }
+.core-policy__tile small { display: block; font-size: 11px; font-weight: 400; }
+.core-policy__actions { justify-content: flex-end; }
+.core-policy__actions:empty { display: none; }
+.core-policy small[role='alert'] { color: var(--danger, var(--text)); }
+@media (max-height: 480px) {
+  .core-policy { gap: 6px; }
+  .core-policy__tile { padding: 4px; }
+  .core-policy__actions { position: sticky; bottom: 0; background: var(--surface-container); padding: 5px 0; }
+}

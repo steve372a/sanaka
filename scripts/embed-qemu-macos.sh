@@ -133,6 +133,8 @@ copy_runtime_firmware_if_present() {
 
 if [[ -d "$BUILD_DIR/pc-bios" ]]; then
   copy_runtime_firmware_if_present "$BUILD_DIR/pc-bios" \
+    edk2-i386-code.fd \
+    edk2-i386-vars.fd \
     edk2-x86_64-code.fd \
     edk2-x86_64-secure-code.fd
 fi
@@ -145,6 +147,11 @@ fi
 
 if [[ -n "$QEMU_SHARE_SOURCE" ]]; then
   copy_runtime_firmware_if_present "$QEMU_SHARE_SOURCE" \
+    edk2-licenses.txt \
+    openbios-ppc \
+    qemu_vga.ndrv \
+    slof.bin \
+    opensbi-riscv64-generic-fw_dynamic.bin \
     bios-256k.bin \
     bios.bin \
     vgabios.bin \

@@ -1,0 +1,216 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -208,9 +208,22 @@
+         return NULL;
+     }
+     desc.page_addr0 = phys_pc;
++    /* MMU lookup above still checks permissions and revalidates remaps.
++     * Only single-page blocks can use this shortcut. CF_INVALID participates
++     * in the exact cflags comparison even for PC-relative aliases. */
++    unsigned slot = (phys_pc ^ (phys_pc >> 14) ^ (phys_pc >> 28)) & 16383;
++    TranslationBlock **hint = &cpu->tb_jmp_cache->physical[slot];
++    TranslationBlock *tb = *hint;
++    if (tb && tb_lookup_cmp(tb, &desc)) {
++        return tb;
++    }
+     h = tb_hash_func(phys_pc, (s.cflags & CF_PCREL ? 0 : s.pc),
+                      s.flags, s.cs_base, s.cflags);
+-    return qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
++    tb = qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
++    if (tb && tb_page_addr1(tb) == -1) {
++        *hint = tb;
++    }
++    return tb;
+ }
+ 
+ /**
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -28,6 +28,9 @@
+         TranslationBlock *tb;
+         vaddr pc;
+     } array[TB_JMP_CACHE_SIZE];
++    /* Owner-only physical hints. Always retranslate the virtual address
++     * and compare all TB flags. Cleared before any JIT storage is reused. */
++    TranslationBlock *physical[16384];
+ } CPUJumpCache;
+ 
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -191,7 +191,19 @@
+     QemuSpin lock;
+     /* list of TBs intersecting this ram page */
+     uintptr_t first_tb;
++    /* Conservative coverage, protected by lock. Each bit covers 64 bytes
++     * on x86. Never clear individual bits when removing overlapping TBs. */
++    uint64_t code_lines;
+ };
++
++static inline uint64_t code_line_mask(tb_page_addr_t start, tb_page_addr_t last)
++{
++    unsigned shift = TARGET_PAGE_BITS - 6;
++    unsigned lo = (start >> shift) & 63;
++    unsigned hi = (last >> shift) & 63;
++
++    return (UINT64_MAX << lo) & (UINT64_MAX >> (63 - hi));
++}
+ 
+ void page_table_config_init(void)
+ {
+@@ -672,6 +684,7 @@
+         for (i = 0; i < V_L2_SIZE; ++i) {
+             page_lock(&pd[i]);
+             pd[i].first_tb = (uintptr_t)NULL;
++            pd[i].code_lines = 0;
+             page_unlock(&pd[i]);
+         }
+     } else {
+@@ -705,6 +718,18 @@
+     tb->page_next[n] = p->first_tb;
+     page_already_protected = p->first_tb != 0;
+     p->first_tb = (uintptr_t)tb | n;
++    if (!page_already_protected) {
++        p->code_lines = 0;
++    }
++    if (tb_page_addr1(tb) != -1 || !tb->size) {
++        /* Also covers a second virtual page aliasing the first. */
++        p->code_lines = UINT64_MAX;
++    } else {
++        tb_page_addr_t first = tb_page_addr0(tb);
++        tb_page_addr_t last = first + tb->size - 1;
++        p->code_lines |= ((first ^ last) & TARGET_PAGE_MASK) ? UINT64_MAX
++                                                            : code_line_mask(first, last);
++    }
+ 
+     /*
+      * If some code is already present, then the pages are already
+@@ -780,6 +805,9 @@
+ 
+     CPU_FOREACH(cpu) {
+         tcg_flush_jmp_cache(cpu);
++        if (cpu->tb_jmp_cache) {
++            memset(cpu->tb_jmp_cache->physical, 0, sizeof(cpu->tb_jmp_cache->physical));
++        }
+     }
+ 
+     qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
+@@ -1214,7 +1242,18 @@
+ 
+     if (p) {
+         ram_addr_t last = start + len - 1;
+-        struct page_collection *pages = page_collection_lock(start, last);
++        struct page_collection *pages;
++
++        if (len && !((start ^ last) & TARGET_PAGE_MASK)) {
++            bool miss;
++            page_lock(p);
++            miss = p->first_tb && !(p->code_lines & code_line_mask(start, last));
++            page_unlock(p);
++            if (miss) {
++                return;
++            }
++        }
++        pages = page_collection_lock(start, last);
+ 
+         tb_invalidate_phys_page_range__locked(cpu, pages, p,
+                                               start, last, ra);
+--- a/tcg/aarch64/tcg-target.c.inc
++++ b/tcg/aarch64/tcg-target.c.inc
+@@ -1632,6 +1632,9 @@
+         return false;
+     }
+ 
++    if (lb->release_store) {
++        tcg_out_mb(s, TCG_MO_LD_ST | TCG_MO_ST_ST);
++    }
+     tcg_out_st_helper_args(s, lb, &ldst_helper_param);
+     tcg_out_call_int(s, qemu_st_helpers[opc & MO_SIZE]);
+     tcg_out_goto(s, lb->raddr);
+@@ -1839,6 +1842,33 @@
+     .base.static_constraint = C_O1_I1(r, r),
+     .out = tgen_qemu_ld,
+ };
++
++static void sanaka_stlr(TCGContext *s, TCGType type, TCGReg data, TCGReg addr, MemOpIdx oi)
++{
++    HostAddress h;
++    MemOp op = get_memop(oi);
++    unsigned size = op & MO_SIZE;
++    /* Require natural alignment for STLR even on LSE2. Keep stronger
++     * guest constraints, and restore the original MemOp for the helper. */
++    if (memop_alignment_bits(op) < size) {
++        op = (op & ~(MO_AMASK | MO_ALIGN_TLB_ONLY)) | MO_ALIGN;
++    }
++    TCGLabelQemuLdst *l = prepare_host_addr(s, &h, addr,
++                                            make_memop_idx(op, get_mmuidx(oi)), false);
++    if (h.index_ext == TCG_TYPE_I32) {
++        tcg_out_insn(s, addsub_ext, ADD, TCG_TYPE_I64, TCG_REG_TMP2,
++                     h.base, h.index, MO_32, 0);
++    } else {
++        tcg_out_insn(s, addsub_shift, ADD, 1, TCG_REG_TMP2, h.base, h.index);
++    }
++    /* STLR{B,H,W,X} Rt, [X30] */
++    tcg_out32(s, 0x089ffc00u | (size << 30) | (TCG_REG_TMP2 << 5) | data);
++    l->release_store = true;
++    l->type = type;
++    l->oi = oi;
++    l->datalo_reg = data;
++    l->raddr = tcg_splitwx_to_rx(s->code_ptr);
++}
+ 
+ static void tgen_qemu_st(TCGContext *s, TCGType data_type, TCGReg data_reg,
+                          TCGReg addr_reg, MemOpIdx oi)
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -98,6 +98,7 @@
+ } DebugFrameHeader;
+ 
+ struct TCGLabelQemuLdst {
++    bool release_store;
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
+     MemOpIdx oi;
+     TCGType type;           /* result type of a load */
+@@ -1095,7 +1096,18 @@
+                     TCGReg a0, tcg_target_long a1, TCGReg a2);
+ } TCGOutOpSubtract;
+ 
+-#include "tcg-target.c.inc"
++#include "aarch64/tcg-target.c.inc"
++
++/* Only the adjacent x86 store-order barrier may be folded. The slow path
++ * (including MMIO and unaligned stores) must still issue the full DMB. */
++static bool sanaka_release_pair(TCGContext *s, const TCGOp *mb, const TCGOp *st)
++{
++    return tcg_use_softmmu && s->guest_mo == (TCG_MO_ALL & ~TCG_MO_ST_LD) &&
++           mb && mb->opc == INDEX_op_mb &&
++           mb->args[0] == (TCG_BAR_SC | TCG_MO_LD_ST | TCG_MO_ST_ST) &&
++           st && st->opc == INDEX_op_qemu_st &&
++           (get_memop(st->args[2]) & MO_SIZE) <= MO_64;
++}
+ 
+ #ifndef CONFIG_TCG_INTERPRETER
+ /* Validate CPUTLBDescFast placement. */
+@@ -5713,6 +5725,11 @@
+             const TCGOutOpQemuLdSt *out =
+                 container_of(all_outop[op->opc], TCGOutOpQemuLdSt, base);
+ 
++            if (op->opc == INDEX_op_qemu_st &&
++                sanaka_release_pair(s, QTAILQ_PREV(op, link), op)) {
++                sanaka_stlr(s, type, new_args[0], new_args[1], new_args[2]);
++                break;
++            }
+             out->out(s, type, new_args[0], new_args[1], new_args[2]);
+         }
+         break;
+@@ -6719,7 +6736,9 @@
+             tcg_out_br(s, arg_label(op->args[0]));
+             break;
+         case INDEX_op_mb:
+-            tcg_out_mb(s, op->args[0]);
++            if (!sanaka_release_pair(s, op, QTAILQ_NEXT(op, link))) {
++                tcg_out_mb(s, op->args[0]);
++            }
+             break;
+         default:
+         do_default:

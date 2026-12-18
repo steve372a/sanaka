@@ -1,3 +1,4 @@
+import { version } from '../../package.json';
 import { useT } from '../hooks/useT';
 import { usePresence } from '../hooks/usePresence';
 import { useAppStore } from '../store/AppStore';
@@ -45,7 +46,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
           <h2 id="about-title" className="about-dialog__title">{t('app.about')}</h2>
           <p className="about-dialog__description">{t('app.aboutDescription')}</p>
           <p className="about-dialog__footer">{t('app.aboutFooter')}</p>
-          <p className="about-dialog__version">{appMeta?.version ?? '0.0.4-beta'}</p>
+          <p className="about-dialog__version">{appMeta?.version ?? version}</p>
           <a
             href="https://github.com/steve372a/sanaka"
             className="about-dialog__link"

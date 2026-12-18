@@ -6,6 +6,9 @@ sanaka_load_i18n
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_QEMU_BUILD_DIR="$HOME/sanaka/qemu/macos"
+if [[ -d "$REPO_ROOT/release/display60/qemu/build-sanaka" ]]; then
+  DEFAULT_QEMU_BUILD_DIR="$REPO_ROOT/release/display60/qemu/build-sanaka"
+fi
 QEMU_BUILD_DIR="${1:-${SANAKA_QEMU_BUILD_DIR:-$DEFAULT_QEMU_BUILD_DIR}}"
 OUTPUT_ROOT="$REPO_ROOT/release"
 DMG_BACKGROUND="$REPO_ROOT/build/dmg.png"

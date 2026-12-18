@@ -1,3 +1,4 @@
+import { DeviceIcon, RemotePanel } from './RemotePanel';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Sortable from 'sortablejs';
@@ -130,6 +131,7 @@ export function AppHeader({ onLogoClick }: AppHeaderProps) {
     path?: string;
     disks?: Array<{ id: string; name: string; path: string }>;
   } | null>(null);
+  const [remoteOpen,setRemoteOpen]=useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [connectVncOpen, setConnectVncOpen] = useState(false);
   const [openingWebMode, setOpeningWebMode] = useState(false);
@@ -478,6 +480,7 @@ export function AppHeader({ onLogoClick }: AppHeaderProps) {
 
   return (
     <>
+      {remoteOpen && <RemotePanel close={()=>setRemoteOpen(false)}/>}
       <aside className="app-sidebar">
         <button
           ref={logoRef}
@@ -602,6 +605,7 @@ export function AppHeader({ onLogoClick }: AppHeaderProps) {
             </div>
             {moreMenuOpen && (
               <div className="sidebar-more-menu__dropdown" role="menu">
+                {window.sanakaLink && <button className="sidebar-more-menu__item" type="button" role="menuitem" onClick={()=>{setMoreMenuOpen(false);setRemoteOpen(true);}}><DeviceIcon phone />Remote</button>}
                 <button
                   className="sidebar-more-menu__item"
                   type="button"

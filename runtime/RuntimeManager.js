@@ -8,15 +8,13 @@ const { parse: parseToml } = require('smol-toml');
 const { QemuDetector } = require('./QemuDetector');
 const { QemuDirectoryScanner } = require('./QemuDirectoryScanner');
 const { RuntimeRegistry } = require('./RuntimeRegistry');
+const { snapshotKey, snapshots } = require('./VmSnapshots');
 const { QmpClient } = require('./QmpClient');
 const {
   QemuCommandBuilder,
-  deriveStableMacAddress,
-  resolveBinaryKey,
-  tokenizeUserArgs,
-  splitAdvancedUserArgs
+  deriveStableMacAddress
 } = require('./QemuCommandBuilder');
-const { CONTROLLED_BINDINGS, splitCustomArgs } = require('./QemuArgsSync');
+const { buildFullQemuCommandArgs } = require('./QemuArgsSync');
 const { ClipboardBridgeService } = require('./ClipboardBridgeService');
 const { ClipboardBootstrapService, DEFAULT_BOOTSTRAP_PORT, normalizeMacAddress } = require('./ClipboardBootstrapService');
 const { IsoImageService } = require('./IsoImageService');
@@ -26,6 +24,8 @@ const { QemuPathProxy } = require('./QemuPathProxy');
 
 const MACHINE_CONFIG_FILE = 'machine.svm';
 const STOP_GRACE_TIMEOUT_MS = 8000;
+// Windows 7 can still be flushing the system disk at 8 seconds under TCG.
+const VMVGA_STOP_GRACE_TIMEOUT_MS = 60000;
 
 function machineStatusToLifecycle(status) {
   if (status === 'starting' || status === 'stopping' || status === 'resetting' || status === 'paused') {
@@ -236,11 +236,6 @@ function shellQuote(argument) {
   return `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }
 
-function isHostForwardExtra(raw) {
-  const value = String(raw || '').trim();
-  return value.startsWith('hostfwd=') || value.startsWith('guestfwd=');
-}
-
 function pickPreferredStartupError({ stderr = '', error = null, exitCode = null }) {
   const normalizedStderr = String(stderr || '').trim();
   if (normalizedStderr) {
@@ -262,8 +257,9 @@ function pickPreferredStartupError({ stderr = '', error = null, exitCode = null 
   return 'Failed to start QEMU.';
 }
 
-async function allocatePort({ start, end }) {
+async function allocatePort({ start, end, exclude }) {
   for (let port = start; port <= end; port += 1) {
+    if (port === exclude) continue;
     const available = await new Promise((resolve) => {
       const server = net.createServer();
       server.unref();
@@ -282,7 +278,10 @@ async function allocatePort({ start, end }) {
 class RuntimeManager {
   constructor(options) {
     this.app = options.app;
+    this.startPublicVnc = options.startPublicVnc;
     this.emitEvent = options.emitEvent;
+    this.prepareFiles = options.prepareFiles;
+    this.updateFileClipboard = options.updateFileClipboard;
     this.platform = options.platform || process.platform;
     this.arch = options.arch || process.arch;
     this.qemuDetectorFactory = options.qemuDetectorFactory || ((detectorOptions) => new QemuDetector(detectorOptions));
@@ -428,6 +427,13 @@ class RuntimeManager {
     };
   }
 
+  async #launchHost() {
+    const settings = await this.loadSettings();
+    const root = this.app.isPackaged ? this.resourcesPath : path.join(__dirname, '..');
+    return { platform: this.platform, arch: this.arch, language: settings?.language ?? 'zh-CN',
+      biosDir: path.join(root, 'firmware') };
+  }
+
   async previewMachineCommand(machinePath) {
     const environment = await this.detectQemu();
     this.#assertEnvironmentAvailable(environment);
@@ -460,10 +466,7 @@ class RuntimeManager {
         websocketPort,
         displayNumber
       },
-      host: {
-        platform: this.platform,
-        arch: this.arch
-      }
+      host: await this.#launchHost()
     });
 
     return {
@@ -513,19 +516,27 @@ class RuntimeManager {
         websocketPort: 5700,
         displayNumber: 1
       },
-      host: {
-        platform: this.platform,
-        arch: this.arch
-      }
+      host: await this.#launchHost()
     });
 
     return {
-      args: this.#buildFullQemuCommandArgs(machine, environment, buildResult)
+      args: buildFullQemuCommandArgs(machine, environment, buildResult)
     };
   }
 
   async listRunningMachines() {
     return this.registry.values().map((record) => this.#serializeState(record));
+  }
+
+  async isDiskInUse(image) {
+    const key = file => process.platform === 'win32' ? file.toLowerCase() : file;
+    for (const {machine} of this.registry.values()) {
+      const paths = (machine?.disks || []).map(d => d.path).concat(machine?.media?.iso, machine?.media?.floppy);
+      for (const file of paths.filter(Boolean)) {
+        if (key(await fsPromises.realpath(file).catch(() => path.resolve(file))) === key(image)) return true;
+      }
+    }
+    return false;
   }
 
   async getMachineState(machineId) {
@@ -564,6 +575,7 @@ class RuntimeManager {
           clipboard: normalized
         }
       };
+      this.updateFileClipboard?.(machine.id, normalized.enabled);
       await this.#applyClipboardBridge(record, path.join(this.app.getPath('userData'), 'runtime', toRuntimeDirectoryName(machine.id)));
       this.registry.set(record);
       this.emitEvent(
@@ -596,6 +608,12 @@ class RuntimeManager {
     try {
       const content = await fsPromises.readFile(configPath, 'utf8');
       machine = await normalizeMachinePaths(bundlePath, parseMachineConfig(content));
+      const workspace = require('./DiskWorkspace');
+      for (const file of [...machine.disks.map(d=>d.path), machine.media.iso, machine.media.floppy].filter(Boolean)) {
+        if (workspace.isEditing(await fsPromises.realpath(file).catch(()=>file))) {
+          return { ok:false, error:'请等待磁盘操作完成后再启动。', state:null };
+        }
+      }
     } catch (error) {
       return {
         ok: false,
@@ -631,14 +649,15 @@ class RuntimeManager {
       pathProxyLogs.push(message);
     });
 
+    const exclude = machine.network?.vnc?.enabled === true ? machine.network.vnc.port : undefined;
     const qmpBase = getQmpAddress(this.platform, runtimeDir, machine.id);
     if (qmpBase.transport === 'tcp') {
-      qmpBase.port = await allocatePort({ start: 47000, end: 47999 });
+      qmpBase.port = await allocatePort({ start: 47000, end: 47999, exclude });
     }
 
     const displayBackend = 'vnc';
-    const port = await allocatePort({ start: 5901, end: 5999 });
-    const websocketPort = await allocatePort({ start: 5700, end: 5799 });
+    const port = await allocatePort({ start: 5901, end: 5999, exclude });
+    const websocketPort = await allocatePort({ start: 5700, end: 5799, exclude });
     const displayNumber = port - 5900;
     const logPath = path.join(runtimeDir, 'qemu.log');
 
@@ -656,10 +675,7 @@ class RuntimeManager {
           websocketPort,
           displayNumber
         },
-        host: {
-          platform: this.platform,
-          arch: this.arch
-        }
+        host: await this.#launchHost()
       });
     } catch (error) {
       return {
@@ -669,11 +685,46 @@ class RuntimeManager {
       };
     }
 
-    const child = spawn(buildResult.binaryPath, buildResult.args, {
-      cwd: bundlePath,
-      env: { ...process.env }
-    });
+    // Keep the per-boot channel out of previews, command logs and snapshot keys.
+    let files;
+    if (this.prepareFiles) {
+      try {
+        files = await this.prepareFiles(machine, runtimeDir);
+      } catch {
+        pathProxyLogs.push('Local file transfer unavailable for this boot.');
+      }
+    }
+    const launchArgs = [...buildResult.args, ...(files?.args || [])];
+    // COM1 uses the inbox serial driver even on Windows 2000 without networking.
+    const livePort = ['i386','x86_64'].includes(machine.system.arch) && !launchArgs.includes('-serial') &&
+      !launchArgs.some(arg => /^isa-serial(?:,|$)/.test(arg)) && !launchArgs.includes('microvm')
+      ? await allocatePort({start:48000,end:48999,exclude}).catch(() => null) : null;
+    if (livePort) launchArgs.push('-serial',`tcp:127.0.0.1:${livePort},server=on,wait=off,nodelay=on`);
+    const biosMenu = launchArgs.some(arg => arg.startsWith('name=opt/sanaka/hold,string='));
+    if (biosMenu) launchArgs.push('-chardev', 'ringbuf,id=snmenu,size=256',
+      '-device', 'isa-debugcon,iobase=0x50c,readback=0x53,chardev=snmenu');
+    const env = { ...process.env };
+    if (biosMenu && machine.disks?.length && machine.system.boot_order === 'disk'
+        && !launchArgs.includes('-loadvm') && !launchArgs.includes('-incoming')) {
+      const hold = machine.system.bios_hold;
+      env.SANAKA_BOOT_MS = String(([2, 5, 8].includes(hold) ? hold : 5) * 1000);
+      env.SANAKA_BOOT_FILE = path.join(runtimeDir, 'boot-ranges.bin');
+    }
+    let child;
+    try {
+      child = spawn(buildResult.binaryPath, launchArgs, {
+        cwd: bundlePath,
+        env
+      });
+    } catch (error) {
+      files?.dispose();
+      return { ok: false, error: '无法启动虚拟机，请检查运行环境。', state: null };
+    }
 
+    if (files) {
+      child.once('error', files.dispose);
+      child.once('exit', files.dispose);
+    }
     const logStream = fs.createWriteStream(logPath, { flags: 'a' });
     appendRuntimeLogLine(logStream, `machine starting id=${machine.id}`);
     appendRuntimeLogLine(logStream, `expected machineMac=${deriveStableMacAddress(machine.id)}`);
@@ -716,7 +767,11 @@ class RuntimeManager {
     this.registry.set({
       ...state,
       process: child,
+      livePort,
       qmpClient: null,
+      snapshotKey: snapshotKey(machine.id, path.basename(buildResult.binaryPath), buildResult.args),
+      temporaryDisks: buildResult.args.includes('-snapshot'),
+      noReboot: launchArgs.includes('-no-reboot'),
       clipboardBridgeService: null,
       webAudioBridge: null,
       machine,
@@ -772,12 +827,24 @@ class RuntimeManager {
         this.#handleQmpEvent(machine.id, message);
       });
 
+      await files?.clearFile();
       const status = await qmpClient.queryStatus();
       const record = this.registry.get(machine.id);
       if (!record) {
         throw new Error('Runtime record disappeared before QMP handshake completed.');
       }
       record.qmpClient = qmpClient;
+      if (machine.network?.vnc?.enabled === true) {
+        const server = await this.startPublicVnc(machine, port);
+        if (this.registry.get(machine.id) !== record || !record.qmpClient) { server.close(); throw Error('虚拟机已停止'); }
+        record.publicVnc = server;
+      }
+      if (biosMenu) record.bios = require('./BiosSettings').watch(record, bios => {
+        this.emitEvent(makeRuntimeEvent('machine-updated', { machineId: machine.id, bios, state: this.#serializeState(record) }));
+      }, error => appendRuntimeLogLine(record.logStream, `[BIOS] ${error.message}`), failure => {
+        record.bootFailure = failure;
+        this.emitEvent(makeRuntimeEvent('machine-updated', { machineId: machine.id, state: this.#serializeState(record) }));
+      });
       record.status = status?.running === false ? 'starting' : 'running';
       await this.#applyClipboardBridge(record, runtimeDir);
       await this.#applyWebAudioBridge(record, runtimeDir);
@@ -811,6 +878,7 @@ class RuntimeManager {
 
   async stopMachine(machineId) {
     const record = this.registry.get(machineId);
+    if (record?.snapshotBusy) return { ok: false, error: 'A snapshot operation is in progress.' };
     if (!record) {
       return { ok: false, error: 'Machine is not running.' };
     }
@@ -836,6 +904,7 @@ class RuntimeManager {
 
   async forceStopMachine(machineId) {
     const record = this.registry.get(machineId);
+    if (record?.snapshotBusy) return { ok: false, error: 'A snapshot operation is in progress.' };
     if (!record) {
       return { ok: false, error: 'Machine is not running.' };
     }
@@ -868,8 +937,29 @@ class RuntimeManager {
     return { ok: true, state: null };
   }
 
-  async resetMachine(machineId, mode = 'hard') {
+  async snapshot({ machineId, operation, tag } = {}) {
     const record = this.registry.get(machineId);
+    if (record?.usbBusy || record?.usbMounted) return { ok: false, error: 'busy' };
+    if (record?.snapshotBusy || record?.biosBusy) return { ok: false, error: 'busy' };
+    if (!record?.qmpClient || record.status !== 'running') return { ok: false, error: 'offline' };
+    record.snapshotBusy = snapshots(record, operation, tag);
+    try {
+      return await record.snapshotBusy;
+    } catch {
+      return { ok: false, error: 'failed' };
+    } finally {
+      record.snapshotBusy = null;
+    }
+  }
+
+  async resetMachine(machineId, mode = 'hard', bootMenu) {
+    const record = this.registry.get(machineId);
+    if (bootMenu !== undefined && (!['f2','f12'].includes(bootMenu) || mode !== 'hard' ||
+        !record?.bios || record.status !== 'running' || record.noReboot)) {
+      return { ok: false, error: 'This machine cannot enter the Sanaka BIOS.' };
+    }
+    if (record?.biosBusy) return { ok: false, error: 'A BIOS request is already in progress.' };
+    if (record?.snapshotBusy) return { ok: false, error: 'A snapshot operation is in progress.' };
     if (!record) {
       return { ok: false, error: 'Machine is not running.' };
     }
@@ -897,9 +987,15 @@ class RuntimeManager {
     );
 
     try {
-      await record.qmpClient.systemReset();
+      if (bootMenu) {
+        record.biosBusy = true;
+        try {
+          if (!(await record.bios.restart(bootMenu))) throw Error('Firmware did not confirm the requested menu.');
+        } finally { record.biosBusy = false; }
+      } else await record.qmpClient.systemReset();
       return { ok: true, state: this.#serializeState(record) };
     } catch (error) {
+      if (this.registry.get(machineId) !== record) return { ok: false, error: 'Machine has stopped.' };
       record.status = 'running';
       record.lastError = error instanceof Error ? error.message : 'Failed to reset the machine.';
       this.registry.set(record);
@@ -913,6 +1009,7 @@ class RuntimeManager {
 
   async changeMedia(machineId, isoPath, drive = 'cdrom') {
     const record = this.registry.get(machineId);
+    if (record?.snapshotBusy) return { ok: false, error: 'A snapshot operation is in progress.' };
     if (!record) {
       return { ok: false, error: 'Machine is not running.' };
     }
@@ -1028,7 +1125,10 @@ class RuntimeManager {
 
   async dispose() {
     const active = this.registry.values();
-    await Promise.all(active.map((record) => this.forceStopMachine(record.machineId).catch(() => null)));
+    await Promise.all(active.map(async (record) => {
+      if (record.snapshotBusy) await record.snapshotBusy.catch(() => null);
+      await this.forceStopMachine(record.machineId).catch(() => null);
+    }));
     await this.clipboardBootstrapService.stop().catch(() => null);
   }
 
@@ -1053,6 +1153,7 @@ class RuntimeManager {
     } else if (message.event === 'STOP') {
       record.status = 'paused';
     } else if (message.event === 'RESET') {
+      record.bios?.arm();
       record.status = 'running';
       eventType = 'machine-running';
     }
@@ -1080,6 +1181,8 @@ class RuntimeManager {
 
     this.#clearStopEscalation(record);
 
+    record.bios?.close();
+    record.publicVnc?.close();
     if (record.qmpClient) {
       record.qmpClient.close();
     }
@@ -1138,6 +1241,8 @@ class RuntimeManager {
       status: machineStatusToLifecycle(record.status),
       startedAt: record.startedAt,
       arch: record.arch,
+      biosMenu: !!record.bios && !record.noReboot,
+      ...(record.bootFailure ? { bootFailure: record.bootFailure } : {}),
       displayFrontend: record.displayFrontend,
       displayBackend: record.displayBackend,
       displayPort: record.displayPort,
@@ -1339,175 +1444,6 @@ class RuntimeManager {
     return result.qemuPath || sourcePath;
   }
 
-  #buildFullQemuCommandArgs(machine, environment, buildResult) {
-    const rawCustomLines = splitCustomArgs(machine?.advanced?.qemu_args || '').filter((line) => !isHostForwardExtra(line));
-    const customTokenGroups = rawCustomLines.map((line, customIndex) => ({
-      customIndex,
-      tokens: tokenizeUserArgs(line)
-    }));
-    const flattenedCustomTokens = customTokenGroups.flatMap((group) =>
-      group.tokens.map((token, tokenIndex) => ({
-        raw: token,
-        customIndex: group.customIndex,
-        tokenIndex
-      }))
-    );
-
-    const tokenizedCustomArgs = tokenizeUserArgs(machine?.advanced?.qemu_args || '');
-    const { passthroughArgs } = splitAdvancedUserArgs(tokenizedCustomArgs);
-    const customStartIndex = Math.max(0, buildResult.args.length - passthroughArgs.length);
-    const items = [
-      {
-        id: 'binary',
-        raw: buildResult.binaryPath || this.#guessQemuBinaryPath(machine, environment),
-        isCustom: false,
-        editable: false
-      }
-    ];
-
-    let customCursor = 0;
-    let generatedIndex = 0;
-    while (generatedIndex < buildResult.args.length) {
-      const raw = buildResult.args[generatedIndex];
-
-      if (generatedIndex >= customStartIndex) {
-        const customToken = flattenedCustomTokens[customCursor];
-        items.push({
-          id: `custom:${customToken?.customIndex ?? customCursor}:${customToken?.tokenIndex ?? 0}`,
-          raw,
-          isCustom: true,
-          editable: false,
-          customIndex: customToken?.customIndex ?? customCursor
-        });
-        customCursor += 1;
-        generatedIndex += 1;
-        continue;
-      }
-
-      const paired = this.#classifyGeneratedCommandPair(buildResult.args, generatedIndex);
-      if (paired) {
-        items.push({
-          id: `generated:${generatedIndex}:flag`,
-          raw: paired.flag,
-          isCustom: false,
-          editable: false
-        });
-        items.push({
-          id: `generated:${generatedIndex}:value`,
-          raw: paired.value,
-          isCustom: false,
-          editable: true,
-          removable: Boolean(paired.removable),
-          bindingKey: paired.bindingKey,
-          editPrefix: paired.flag
-        });
-        generatedIndex += 2;
-        continue;
-      }
-
-      const single = this.#classifyGeneratedSingleArg(buildResult.args, generatedIndex);
-      if (single) {
-        items.push({
-          id: `generated:${generatedIndex}`,
-          raw,
-          isCustom: false,
-          editable: Boolean(single.editable),
-          removable: Boolean(single.removable),
-          bindingKey: single.bindingKey,
-          editPrefix: single.editPrefix
-        });
-        generatedIndex += 1;
-        continue;
-      }
-
-      items.push({
-        id: `generated:${generatedIndex}`,
-        raw,
-        isCustom: false,
-        editable: false
-      });
-      generatedIndex += 1;
-    }
-
-    return items;
-  }
-
-  #classifyGeneratedCommandPair(args, index) {
-    const flag = args[index];
-    const value = args[index + 1];
-    if (typeof value !== 'string') {
-      return null;
-    }
-
-    if (flag === '-name') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.title };
-    }
-    if (flag === '-machine') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.machineType };
-    }
-    if (flag === '-m') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.memory };
-    }
-    if (flag === '-smp') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.cpu };
-    }
-    if (flag === '-accel') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.accel };
-    }
-    if (flag === '-boot') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.boot };
-    }
-    if (flag === '-vga') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.gpu, removable: true };
-    }
-    if (flag === '-netdev' && (value.startsWith('user,') || value.startsWith('bridge,'))) {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.networkMode, removable: true };
-    }
-    if (flag === '-device' && value.includes('netdev=net0')) {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.networkCard, removable: true };
-    }
-    if (flag === '-device') {
-      const device = value.split(',')[0];
-      if (device === 'intel-hda' || device === 'AC97' || device === 'sb16' || device === 'virtio-sound-pci') {
-        return { flag, value, bindingKey: CONTROLLED_BINDINGS.soundCard, removable: true };
-      }
-      if (device === 'virtio-gpu-pci' || device === 'virtio-vga') {
-        return { flag, value, bindingKey: CONTROLLED_BINDINGS.gpu, removable: true };
-      }
-      if (device === 'usb-tablet') {
-        return { flag, value, bindingKey: CONTROLLED_BINDINGS.usbTablet, removable: true };
-      }
-    }
-    if (flag === '-usb') {
-      return { flag, value, bindingKey: CONTROLLED_BINDINGS.usbTablet, removable: true };
-    }
-
-    return null;
-  }
-
-  #classifyGeneratedSingleArg(args, index) {
-    const flag = args[index];
-
-    if (flag === '-usb') {
-      return {
-        bindingKey: CONTROLLED_BINDINGS.usbTablet,
-        removable: true,
-        editable: false
-      };
-    }
-
-    return null;
-  }
-
-  #guessQemuBinaryPath(machine, environment) {
-    const binaryKey = resolveBinaryKey(machine?.system?.arch);
-    const binaryPath = environment?.binaries?.[binaryKey]?.path;
-    if (binaryPath) {
-      return binaryPath;
-    }
-    return binaryKey ? `qemu-system-${binaryKey}` : 'qemu-system';
-  }
-
   #resolveClipboardSessionByMac(machineMac) {
     const normalizedMac = normalizeMacAddress(machineMac);
     if (!normalizedMac) {
@@ -1659,7 +1595,7 @@ class RuntimeManager {
           return;
         }
       }, 1000).unref?.();
-    }, STOP_GRACE_TIMEOUT_MS);
+    }, record.machine?.display?.gpu === 'vmvga' ? VMVGA_STOP_GRACE_TIMEOUT_MS : STOP_GRACE_TIMEOUT_MS);
     timer.unref?.();
     record.stopEscalationTimer = timer;
   }

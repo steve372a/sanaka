@@ -48,7 +48,7 @@ describe('WelcomeDialog', () => {
     );
 
     expect(await screen.findByRole('heading', { name: '欢迎使用 Sanaka' })).toBeInTheDocument();
-    expect(screen.getByText('来见见新版本更新了什么吧！')).toBeInTheDocument();
+    expect(screen.getByText('30 秒了解 Sanaka 的主要功能')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '至下个版本不再提醒' })).toBeInTheDocument();
     expect(screen.queryByText('app.welcome.title')).not.toBeInTheDocument();
   });

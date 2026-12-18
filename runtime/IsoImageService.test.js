@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { IsoImageService } from './IsoImageService';
+import path from 'node:path';
 
 describe('IsoImageService', () => {
   it('uses mkisofs when available', async () => {
@@ -22,7 +23,7 @@ describe('IsoImageService', () => {
     });
 
     expect(result).toEqual({
-      path: '/tmp/out/test.iso',
+      path: path.resolve('/tmp/out/test.iso'),
       tool: 'mkisofs'
     });
     expect(execFileImpl).toHaveBeenCalledWith('/opt/homebrew/bin/mkisofs', [
@@ -31,8 +32,8 @@ describe('IsoImageService', () => {
       '-J',
       '-r',
       '-o',
-      '/tmp/out/test.iso',
-      '/tmp/source'
+      path.resolve('/tmp/out/test.iso'),
+      path.resolve('/tmp/source')
     ]);
   });
 
@@ -57,7 +58,7 @@ describe('IsoImageService', () => {
     });
 
     expect(result).toEqual({
-      path: '/tmp/out/test.iso',
+      path: path.resolve('/tmp/out/test.iso'),
       tool: 'hdiutil'
     });
     expect(execFileImpl).toHaveBeenCalledWith('/usr/bin/hdiutil', [
@@ -67,8 +68,8 @@ describe('IsoImageService', () => {
       '-default-volume-name',
       'SANAKA_TEST',
       '-o',
-      '/tmp/out/test.iso',
-      '/tmp/source'
+      path.resolve('/tmp/out/test.iso'),
+      path.resolve('/tmp/source')
     ]);
   });
 });

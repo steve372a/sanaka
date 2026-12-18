@@ -1,0 +1,101 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -241,6 +241,7 @@
+ 
+     tb = qatomic_read(&jc->array[hash].tb);
+     if (likely(tb &&
++               jc->stamp[hash] == jc->epoch &&
+                jc->array[hash].pc == s.pc &&
+                tb->cs_base == s.cs_base &&
+                tb->flags == s.flags &&
+@@ -254,6 +255,7 @@
+     }
+ 
+     jc->array[hash].pc = s.pc;
++    jc->stamp[hash] = jc->epoch;
+     qatomic_set(&jc->array[hash].tb, tb);
+ 
+ hit:
+@@ -980,6 +982,7 @@
+                 h = tb_jmp_cache_hash_func(s.pc);
+                 jc = cpu->tb_jmp_cache;
+                 jc->array[h].pc = s.pc;
++                jc->stamp[h] = jc->epoch;
+                 qatomic_set(&jc->array[h].tb, tb);
+             }
+ 
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -367,6 +367,18 @@
+     }
+ }
+ 
++/* Only for vCPU-local mapping changes. Full code region resets still
++ * clear every atomic pointer before the storage is reused. */
++static inline void sanaka_flush_local_jumps(CPUState *cpu)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++
++    assert_cpu_is_self(cpu);
++    if (jc && unlikely(++jc->epoch == 0)) {
++        tcg_flush_jmp_cache(cpu);
++    }
++}
++
+ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+ {
+     MMUIdxMap asked = data.host_int;
+@@ -391,7 +403,7 @@
+ 
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+ 
+-    tcg_flush_jmp_cache(cpu);
++    sanaka_flush_local_jumps(cpu);
+ 
+     if (to_clean == ALL_MMUIDX_BITS) {
+         qatomic_set(&cpu->neg.tlb.c.full_flush_count,
+@@ -741,7 +753,7 @@
+      * longer to clear each entry individually than it will to clear it all.
+      */
+     if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
+-        tcg_flush_jmp_cache(cpu);
++        sanaka_flush_local_jumps(cpu);
+         return;
+     }
+ 
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -28,6 +28,10 @@
+         TranslationBlock *tb;
+         vaddr pc;
+     } array[TB_JMP_CACHE_SIZE];
++    /* Only the owning vCPU updates these on local MMU flushes. Remote
++     * invalidations still use the atomic TB pointer, never the stamps. */
++    uint32_t epoch;
++    uint32_t stamp[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -897,10 +897,16 @@
+     CPUState *cpu;
+ 
+     if (tb_cflags(tb) & CF_PCREL) {
+-        /* A TB may be at any virtual address */
+-        CPU_FOREACH(cpu) {
+-            tcg_flush_jmp_cache(cpu);
+-        }
++        /* The atomic CF_INVALID bit was set before removal from the QHT.
++         * tb_lookup compares the full cflags on every hit, including aliases.
++         * A published TB stays allocated until tb_flush__exclusive_or_serial
++         * clears all jump caches before resetting the code regions. Leave the
++         * inert pointer until replacement rather than evicting unrelated TBs
++         * from every vCPU on each individual invalidation. Page remapping,
++         * direct jump unlinking and region resets still invalidate normally.
++         */
++        tcg_debug_assert(tb_cflags(tb) & CF_INVALID);
++        return;
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+ 

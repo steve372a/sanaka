@@ -1,6 +1,11 @@
 export type DisplayFrontend = 'sanaka' | 'spice' | 'vnc';
 export type DisplayBackendHint = 'spice' | 'vnc';
 
+export type SnapshotOperation = 'list' | 'save' | 'load' | 'delete';
+export interface VmSnapshot { tag: string; time: number; compatible: boolean }
+export interface SnapshotRequest { machineId: string; operation: SnapshotOperation; tag?: string }
+export type SnapshotResult = { ok: true; items: VmSnapshot[] } | { ok: false; error: 'disk' | 'busy' | 'offline' | 'changed' | 'space' | 'failed' };
+
 export interface OpenedSakaFile {
   path: string;
   configPath: string;
@@ -214,6 +219,7 @@ export interface ClipboardBridgeConfig {
 }
 
 export interface QemuBinaryAvailability {
+  whpx?: boolean;
   name: string;
   found: boolean;
   path: string | null;
@@ -316,6 +322,8 @@ export interface RuntimeClipboardBridgeState {
 }
 
 export interface RuntimeMachineState {
+  biosMenu?: boolean;
+  bootFailure?: string;
   machineId: string;
   bundlePath: string;
   configPath: string;
@@ -344,6 +352,7 @@ export type ControlledQemuBindingKey =
   | 'system.machine_type'
   | 'system.memory_mib'
   | 'system.cpu_cores'
+  | 'system.cpu_model'
   | 'system.accelerator'
   | 'system.boot_order'
   | 'system.sound_card'
@@ -416,6 +425,7 @@ export interface RuntimeEvent {
   at: string;
   machineId?: string;
   state?: RuntimeMachineState | null;
+  bios?: { boot_order: 'none' | 'floppy' | 'disk' | 'cdrom'; bios_hold: 2 | 5 | 8; bios_speed: 0 | 1 | 2 };
   error?: string | null;
   environment?: QemuEnvironment;
   candidate?: QemuDirectoryCandidate;
@@ -441,6 +451,7 @@ export interface ChangeMediaRequest {
 }
 
 export interface ResetMachineRequest {
+  bootMenu?: 'f2' | 'f12';
   machineId: string;
   mode?: 'hard' | 'soft';
 }
@@ -522,6 +533,10 @@ export interface ElectronApi {
     getInfo: (imagePath: string) => Promise<DiskImageInfo>;
     create: (request: CreateDiskImageRequest) => Promise<DiskImageMutationResult>;
     prepareManaged: (request: PrepareManagedDiskRequest) => Promise<PrepareManagedDiskResult>;
+    draftFolder?: (id: string) => Promise<string>;
+    workspace?: (options: {file: string; request: Record<string,unknown>}) => Promise<import('../components/PartitionManager').DiskResponse>;
+    closeWorkspace?: () => Promise<void>;
+    onDiskProgress?: (receive:(event:{stage:string;percent:number})=>void) => () => void;
     resize: (request: ResizeDiskImageRequest) => Promise<DiskImageMutationResult>;
     convert: (request: ConvertDiskImageRequest) => Promise<DiskImageMutationResult>;
     reclaimSpace: (imagePath: string) => Promise<ReclaimDiskSpaceResult>;
@@ -560,6 +575,7 @@ export interface ElectronApi {
     }>;
   };
   runtime: {
+    sealVnc?: (id: string, config: {port: number; lan: boolean}, password: string) => Promise<string>;
     detectQemu: () => Promise<QemuEnvironment>;
     scanQemuDirectories: () => Promise<QemuDirectoryScanResult>;
     cancelQemuDirectoryScan: () => Promise<{ ok: true; cancelled: boolean }>;
@@ -585,6 +601,7 @@ export interface ElectronApi {
     startMachine: (bundlePath: string) => Promise<StartMachineResult>;
     stopMachine: (machineId: string) => Promise<StopMachineResult>;
     forceStopMachine: (machineId: string) => Promise<StopMachineResult>;
+    snapshot?: (payload: SnapshotRequest) => Promise<SnapshotResult>;
     resetMachine: (payload: ResetMachineRequest) => Promise<StopMachineResult>;
     changeMedia: (payload: ChangeMediaRequest) => Promise<StopMachineResult>;
     mountBundledTestNetIso?: (machineId: string) => Promise<StopMachineResult>;

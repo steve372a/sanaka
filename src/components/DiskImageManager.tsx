@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Checkbox } from './Checkbox';
 import { Toast } from './Toast';
+import { PartitionManager } from './PartitionManager';
 import { WebFilePickerDialog } from './WebFileBrowser';
 import { getWebResourceDisplayName, isExternalWebResource, isWebMode, showWebModificationNotice } from '../lib/webMode';
 import { useT } from '../hooks/useT';
@@ -20,7 +21,7 @@ const imageFormats = [
 
 type ImageFormat = typeof imageFormats[number]['value'];
 type CapacityUnit = 'MB' | 'GB';
-type TabType = 'import' | 'browse' | 'create' | 'manage';
+type TabType = 'import' | 'browse' | 'create' | 'manage' | 'partitions';
 
 interface DiskImageInfo {
   id: string;
@@ -61,6 +62,7 @@ interface DiskImageManagerProps {
   onDisksChange: (disks: MachineDiskDraft[]) => void;
   defaultInterface: DiskInterface;
   bundlePath?: string;
+  machineId?: string;
   rawQemuValues?: boolean;
 }
 
@@ -288,8 +290,19 @@ function buildEditorState(image: DiskImageInfo, disk?: MachineDiskDraft): DiskEd
   };
 }
 
-export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange, defaultInterface, bundlePath, rawQemuValues = false }: DiskImageManagerProps) {
+export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange, defaultInterface, bundlePath: savedPath, machineId, rawQemuValues = false }: DiskImageManagerProps) {
   const t = useT();
+  const [stage, setStage] = useState<{id: string; path: string}>();
+  const bundlePath = savedPath || (stage?.id === machineId ? stage?.path : undefined);
+  const [creating, setCreating] = useState(false);
+  const [diskBusy, setDiskBusy] = useState(false);
+  const locked=creating || diskBusy;
+  const [createError, setCreateError] = useState('');
+  const [created, setCreated] = useState('');
+  useEffect(() => {
+    if (!isOpen || savedPath || !machineId || isWebMode() || !existingDisks.some(d=>d.storage_mode==='managed' && !d.pending_create) || bundlePath) return;
+    window.electronAPI.disks.draftFolder?.(machineId).then(path => setStage({id: machineId, path})).catch(() => setCreateError(t('diskManager.create.failed')));
+  }, [machineId, savedPath, isOpen, existingDisks.length, bundlePath]);
   const [activeTab, setActiveTab] = useState<TabType>('import');
   const [importedImages, setImportedImages] = useState<DiskImageInfo[]>([]);
   const [expandedImageId, setExpandedImageId] = useState<string | null>(null);
@@ -338,18 +351,28 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
     if (isOpen) {
       setIsVisible(true);
     } else {
+      setCreated('');
+      setCreateError('');
       const timer = setTimeout(() => setIsVisible(false), 300);
       return () => clearTimeout(timer);
     }
   }, [isOpen]);
 
   useEffect(() => {
-    if (activeTab !== 'browse' || !bundlePath) return;
+    if (!isOpen || !['browse','partitions'].includes(activeTab)) return;
+    let cancelled = false;
+    setSelectedLocalImages(new Set());
+    if (!bundlePath) {
+      setLoadingLocal(false);
+      setLocalImages(existingDisks.flatMap(d => d.pending_create ? [{path:d.path,name:d.path.split('/').pop()!,format:d.format || inferFormatFromPath(d.path),virtualSize:d.pending_create.size,actualSize:0,unit:d.pending_create.unit}] : []));
+      return;
+    }
 
     const loadLocalImages = async () => {
       setLoadingLocal(true);
       try {
         const result = await window.electronAPI.disks.listLocalImages(bundlePath);
+        if (cancelled) return;
         setLocalImages(result.images.map((img: { path: string; name: string; format: string; size: number; unit: string }) => ({
           path: img.path,
           name: img.name,
@@ -359,15 +382,18 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
           unit: img.unit as CapacityUnit
         })));
       } catch {
+        if (cancelled) return;
         setLocalImages([]);
       }
       setLoadingLocal(false);
     };
 
     void loadLocalImages();
-  }, [activeTab, bundlePath]);
+    return () => { cancelled = true; };
+  }, [activeTab, bundlePath, isOpen, existingDisks]);
 
   useEffect(() => {
+    if (!isOpen) return;
     let cancelled = false;
 
     const loadImages = async () => {
@@ -435,7 +461,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
     return () => {
       cancelled = true;
     };
-  }, [existingDisks, bundlePath]);
+  }, [existingDisks, bundlePath, isOpen]);
 
   const handleImportImage = useCallback(async () => {
     if (isWebMode()) {
@@ -448,6 +474,9 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
     }
     const picked = await window.electronAPI.dialogs.pickDisk();
     if (!picked?.path) return;
+    if (window.SanakaNative && existingDisks.some(d=>d.path===picked.path)) {
+      showToast(t('diskManager.title')==='镜像管理'?'这块硬盘已经挂载。':'This disk is already attached.');return;
+    }
 
     const detectedFormat = inferFormatFromPath(picked.path);
 
@@ -500,7 +529,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
   }, [defaultInterface, existingDisks, onDisksChange, showToast, t]);
 
   const handleAddLocalImages = useCallback(() => {
-    const imagesToAdd = localImages.filter(img => selectedLocalImages.has(img.path));
+    const imagesToAdd = localImages.filter(img => selectedLocalImages.has(img.path) && !existingDisks.some(disk => disk.path === img.path));
     const newDisks = imagesToAdd.map(img => ({
       id: `disk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       path: img.path,
@@ -525,46 +554,48 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
   }, [localImages, selectedLocalImages, existingDisks, onDisksChange, defaultInterface, showToast, t]);
 
   const handleCreateImage = useCallback(async () => {
-    const normalizedName = newImageName.trim();
-    if (!normalizedName) return;
     const fileExtension = newImageFormat === 'raw' ? 'img' : newImageFormat;
-    const relativePath = `Disks/${normalizedName}.${fileExtension}`;
-    const newImage: DiskImageInfo = {
-      id: `disk-${Date.now()}`,
-      path: relativePath,
-      name: normalizedName,
-      format: newImageFormat,
-      virtualSize: newImageSize,
-      actualSize: 0,
-      unit: newImageUnit
-    };
-
-    setImportedImages(prev => [...prev, newImage]);
-
-    const newDisk = {
-      id: newImage.id,
-      path: relativePath,
-      format: newImageFormat,
-      interface: defaultInterface,
-      boot: existingDisks.length === 0,
-      readonly: false,
-      storage_mode: 'managed' as const,
-      source_path: '',
-      image_options: {
-        compression: false,
-        sparse: false,
-        preallocate: newImagePreallocate
-      },
-      pending_create: {
-        size: newImageSize,
-        unit: newImageUnit
+    const normalizedName = newImageName.trim().replace(new RegExp(`\\.${fileExtension}$`, 'i'), '');
+    if (creating) return;
+    setCreated(''); setCreateError('');
+    if (!normalizedName || /[\\/:*?"<>|]/.test(normalizedName) || /^\.+$/.test(normalizedName) || !Number.isFinite(newImageSize) || newImageSize < 1) {
+      setCreateError(t('diskManager.create.invalid')); return;
+    }
+    let relativePath = `Disks/${normalizedName}.${fileExtension}`;
+    const name = relativePath.slice(6);
+    if (existingDisks.some(d => d.path.split(/[/\\]/).pop()?.toLowerCase() === name.toLowerCase())) {
+      setCreateError(t('diskManager.create.duplicate')); return;
+    }
+    const id = `disk-${Date.now()}`;
+    setCreating(true);
+    try {
+      let folder = bundlePath;
+      if (!folder && machineId && !isWebMode() && window.electronAPI.disks.draftFolder) {
+        folder = await window.electronAPI.disks.draftFolder(machineId);
+        setStage({id:machineId,path:folder});
       }
-    };
-    onDisksChange([...existingDisks, newDisk]);
-
-    setNewImageName('');
-    setNewImageSize(20);
-  }, [newImageName, newImageSize, newImageUnit, newImageFormat, existingDisks, onDisksChange, defaultInterface, newImagePreallocate]);
+      if (folder) {
+        const result = await window.electronAPI.disks.prepareManaged({bundlePath:folder,diskId:id,name:normalizedName,
+          size:newImageSize,unit:newImageUnit,format:newImageFormat,options:{preallocate:newImagePreallocate}});
+        if (!result.ok || !result.relativePath) {
+          setCreateError(t(result.error?.includes('EEXIST') ? 'diskManager.create.duplicate' : 'diskManager.create.failed')); return;
+        }
+        relativePath = result.relativePath;
+      }
+      onDisksChange([...existingDisks, {
+        id, path: relativePath, format:newImageFormat, interface:defaultInterface,
+        boot:existingDisks.length===0, readonly:false, storage_mode:'managed', source_path:'',
+        image_options:{compression:false,sparse:false,preallocate:newImagePreallocate},
+        pending_create:folder ? undefined : {size:newImageSize,unit:newImageUnit}
+      }]);
+      setNewImageName('');
+      setNewImageSize(20);
+      const message = `${name} · ${newImageSize} ${newImageUnit} · ${t(folder ? 'diskManager.create.done' : 'diskManager.create.pending')}`;
+      setCreated(message);
+      showToast(message);
+    } catch { setCreateError(t('diskManager.create.failed')); }
+    finally { setCreating(false); }
+  }, [creating, machineId, bundlePath, t, newImageName, newImageSize, newImageUnit, newImageFormat, existingDisks, onDisksChange, defaultInterface, newImagePreallocate, showToast]);
 
   const handleRemoveImage = useCallback((imageId: string) => {
     const disk = existingDisks.find((entry) => entry.id === imageId);
@@ -712,7 +743,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
       return;
     }
 
-    const nextRelativePath =
+    const nextRelativePath = window.SanakaNative ? result.path :
       image.path.includes('/') || image.path.includes('\\')
         ? `${image.path.replace(/[/\\][^/\\]+$/, '')}/${result.path.split(/[/\\]/).pop() || ''}`.replace(/\/+/g, '/')
         : result.path.split(/[/\\]/).pop() || image.path;
@@ -755,6 +786,10 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
 
     updateEditorState(image.id, (current) => ({ ...current, busy: 'reclaim', error: undefined, success: undefined }));
     const result = await window.electronAPI.disks.reclaimSpace(resolvedPath);
+    if ('compactCopy' in result && result.compactCopy) {
+      const message=t('diskManager.title')==='镜像管理'?'已在本地生成精简副本。原始硬盘保持不变，可在浏览本地中选择副本。':'A compact copy is available in local images. The original disk is unchanged.';
+      updateEditorState(image.id,current=>({...current,busy:undefined,success:message}));showToast(message);return;
+    }
     if (!result.ok || !result.info) {
       updateEditorState(image.id, (current) => ({ ...current, busy: undefined, error: result.error || '回收空间失败。', success: undefined }));
       return;
@@ -800,18 +835,24 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
   }));
 
   if (!isVisible) return null;
+  const resolveFile=(file:string)=>window.SanakaNative || !bundlePath ? file : `${bundlePath}/${file}`;
+  const images=existingDisks.filter(d=>!d.pending_create).map(d=>({
+    file:d.storage_mode==='managed'?resolveFile(d.path):d.path,name:d.path.split(/[/\\]/).pop()!,attached:true,readonly:d.readonly
+  }));
+  for(const d of localImages)if(!existingDisks.some(disk=>disk.path===d.path) && bundlePath)
+    images.push({file:resolveFile(d.path),name:d.name,attached:false,readonly:false});
 
   return (
-    <div className={`disk-image-manager-overlay ${isOpen ? 'disk-image-manager-overlay--open' : ''}`} onClick={onClose}>
-      <div className="disk-image-manager" onClick={e => e.stopPropagation()}>
+    <div className={`disk-image-manager-overlay ${isOpen ? 'disk-image-manager-overlay--open' : ''}`} onClick={locked ? undefined : onClose}>
+      <div className={`disk-image-manager ${activeTab==='partitions'?'partition-mode':''}`} onClick={e => e.stopPropagation()}>
         <div className="disk-image-manager__header">
           <h2>{t('diskManager.title')}</h2>
-          <button className="button button--ghost" onClick={onClose} type="button">
+          <button className="button button--ghost" disabled={locked} onClick={onClose} type="button">
             {t('app.close')}
           </button>
         </div>
 
-        <div className="disk-image-manager__tabs">
+        <div className="disk-image-manager__tabs" onClickCapture={event=>{if(locked)event.stopPropagation();}}>
           <button
             className={`disk-image-manager__tab ${activeTab === 'import' ? 'disk-image-manager__tab--active' : ''}`}
             onClick={() => setActiveTab('import')}
@@ -844,14 +885,19 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
             <ManageIcon />
             <span>{t('diskManager.tabs.manage')}</span>
           </button>
+          {window.electronAPI.disks?.workspace && <button type="button" className={`disk-image-manager__tab ${activeTab==='partitions'?'disk-image-manager__tab--active':''}`} onClick={()=>setActiveTab('partitions')}>
+            <ManageIcon/><span>{t('diskManager.tabs.partitions')}</span>
+          </button>}
         </div>
 
         <div className="disk-image-manager__content">
+          {activeTab==='partitions' && <PartitionManager images={images} busy={diskBusy} setBusy={setDiskBusy}
+            onDeleted={file=>setLocalImages(prev=>prev.filter(d=>resolveFile(d.path)!==file))}/>}
           {activeTab === 'import' && (
             <div className="disk-image-manager__section disk-image-manager__tab-panel" key="import">
               <div className="disk-image-manager__intro">
                 <h3>{t('diskManager.import.title')}</h3>
-                <p>{t('diskManager.import.description')}</p>
+                <p>{window.SanakaNative ? (t('diskManager.title')==='镜像管理'?'直接使用所选硬盘，不复制。可写模式会修改原文件，请勿同时在其他应用打开。':'Use the original disk directly. Writable disks modify the original. Close it in other apps first.') : t('diskManager.import.description')}</p>
               </div>
 
               <div className="disk-image-manager__formats">
@@ -881,12 +927,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
                 <p>{t('diskManager.browse.description')}</p>
               </div>
 
-              {!bundlePath ? (
-                <div className="disk-image-manager__empty">
-                  <DiskIcon />
-                  <p>{t('diskManager.browse.noBundlePath')}</p>
-                </div>
-              ) : loadingLocal ? (
+              {loadingLocal ? (
                 <div className="disk-image-manager__loading">{t('common.loading')}</div>
               ) : localImages.length === 0 ? (
                 <div className="disk-image-manager__empty">
@@ -899,8 +940,10 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
                     {localImages.map((image) => (
                       <div
                         key={image.path}
+                        aria-disabled={existingDisks.some(disk => disk.path === image.path)}
                         className={`disk-image-manager__local-item ${selectedLocalImages.has(image.path) ? 'disk-image-manager__local-item--selected' : ''}`}
                         onClick={() => {
+                          if (existingDisks.some(disk => disk.path === image.path)) return;
                           setSelectedLocalImages(prev => {
                             const next = new Set(prev);
                             if (next.has(image.path)) {
@@ -917,6 +960,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
                         </div>
                         <div className="disk-image-manager__local-info">
                           <strong>{image.name}</strong>
+                          {existingDisks.some(d => d.path === image.path) && <small>{t('diskManager.browse.attached')}</small>}
                           <span>{image.format.toUpperCase()} · {formatFileSize(image.virtualSize, image.unit)}</span>
                         </div>
                       </div>
@@ -949,7 +993,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
                   <input
                     type="text"
                     value={newImageName}
-                    onChange={(e) => setNewImageName(e.target.value)}
+                    onChange={(e) => {setNewImageName(e.target.value);setCreated('');setCreateError('');}}
                     placeholder={t('diskManager.create.namePlaceholder')}
                   />
                 </div>
@@ -992,12 +1036,14 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
               <button
                 className="button button--primary disk-image-manager__action-btn"
                 onClick={handleCreateImage}
-                disabled={!newImageName.trim()}
+                disabled={creating || !newImageName.trim()}
                 type="button"
               >
                 <CreateIcon />
-                {t('diskManager.create.button')}
+                {creating ? t('common.loading') : t('diskManager.create.button')}
               </button>
+              {createError && <p role="alert" style={{color:'var(--danger)'}}>{createError}</p>}
+              {created && <p style={{color:'var(--success)'}}>{created}</p>}
             </div>
           )}
 
@@ -1163,7 +1209,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
                                   type="button"
                                   onClick={() => void handleReclaimSpace(image)}
                                 >
-                                  {editorStates[image.id]?.busy === 'reclaim' ? t('diskManager.processing') : t('diskManager.operations.cleanup')}
+                                  {editorStates[image.id]?.busy === 'reclaim' ? t('diskManager.processing') : window.SanakaNative && image.path.startsWith('disk-ref-') ? (t('diskManager.title')==='镜像管理'?'生成精简副本':'Create compact copy') : t('diskManager.operations.cleanup')}
                                 </button>
                               </div>
                             )}

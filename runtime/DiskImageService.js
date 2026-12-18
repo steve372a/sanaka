@@ -165,7 +165,15 @@ class DiskImageService {
       }
       args.push(targetPath, formatSizeArgument(request.size, request.unit));
 
-      await this.#runQemuImg(args);
+      // Reserve the name exclusively. qemu-img create would truncate an existing disk.
+      const reservation = await this.fs.open(targetPath, 'wx');
+      await reservation.close();
+      try {
+        await this.#runQemuImg(args);
+      } catch (error) {
+        await this.fs.unlink(targetPath).catch(() => {});
+        throw error;
+      }
       return {
         ok: true,
         path: targetPath,
@@ -317,7 +325,7 @@ class DiskImageService {
         const capacity = toDisplayCapacity(info.virtualSize);
         images.push({
           path: path.posix.join('Disks', entry.name),
-          name: path.parse(entry.name).name,
+          name: entry.name,
           format: info.format,
           size: capacity.size,
           unit: capacity.unit
@@ -327,7 +335,7 @@ class DiskImageService {
         const capacity = toDisplayCapacity(stats.size);
         images.push({
           path: path.posix.join('Disks', entry.name),
-          name: path.parse(entry.name).name,
+          name: entry.name,
           format: normalizeImageFormat(path.extname(entry.name).slice(1)) || 'raw',
           size: capacity.size,
           unit: capacity.unit
