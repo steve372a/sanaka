@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export type MaterialSelectOption<T extends string> = {
@@ -8,12 +8,14 @@ export type MaterialSelectOption<T extends string> = {
 
 export function MaterialSelect<T extends string>({
   label,
+  icon,
   value,
   options,
   onChange,
   rawValues = false
 }: {
   label: string;
+  icon?: ReactNode;
   value: T;
   options: ReadonlyArray<MaterialSelectOption<T>>;
   onChange: (value: T) => void;
@@ -211,6 +213,7 @@ export function MaterialSelect<T extends string>({
           }
         }}
       >
+        {icon}
         <span>{rawValues ? selected?.value ?? value : selected?.label ?? value}</span>
         <svg className="material-select__chevron" viewBox="0 0 24 24" aria-hidden="true">
           <path d="m7 10 5 5 5-5" />

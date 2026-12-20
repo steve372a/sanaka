@@ -107,9 +107,15 @@ export function ConsoleTransfers({ id, view, onToolsChange }: {
       const p = target(e);
       const allowed = p && !denied(p);
       resetHover();
+      if (!connected && e.target instanceof HTMLCanvasElement) {
+        show({ message: '双向拖拽未连接，请在「更多 → 文件共享与双向拖拽」中查看状态' });
+        return;
+      }
       if (!p || !allowed) return;
       const paths = api!.paths(Array.from(e.dataTransfer.files));
-      void link('filesDrop', { id, paths, ...p }).catch(() =>
+      void link<boolean>('filesDrop', { id, paths, ...p }).then((sent) => {
+        if (live && !sent) show({ message: '未能传输，请放到虚拟机桌面或文件夹的空白处' });
+      }).catch(() =>
         show({ message: '未能传输，请检查文件名和读取权限' })
       );
     }
@@ -137,7 +143,9 @@ export function ConsoleTransfers({ id, view, onToolsChange }: {
       source = null;
       // Cancel the guest shell's local move, keeping the original selection.
       view.current?.sendKey(0xff1b);
-      void link('filesDrag', { id, ...pos }).catch(() => {}).finally(() => {
+      void link('filesDrag', { id, ...pos }).catch(() => {
+        if (live) show({ message: '未能拖出文件，请检查电脑上的目标文件夹' });
+      }).finally(() => {
         if (live) setExportCursor(false);
       });
     }

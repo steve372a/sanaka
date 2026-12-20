@@ -33,6 +33,31 @@ static void frame(void *dst,const void *src,u32 bytes){
     if(dst){int n=bytes/4;__asm__ volatile("rep movsl":"+D"(dst),"+S"(src),"+c"(n)::"memory");}
     else gop->Blt(gop,(void*)src,EfiBltBufferToVideo,0,0,0,0,W,bytes/(W*4),0);
 }
+// OVMF can publish an empty console pointer even without a tablet driver.
+// Read only QEMU's tablet report in F2/F12, leaving other USB devices alone.
+typedef struct UsbIo UsbIo;
+struct UsbIo {
+    EFI_STATUS (EFIAPI *control)(UsbIo *,void *,int,UINT32,void *,UINTN,UINT32 *);
+    void *transfers[5];
+    EFI_STATUS (EFIAPI *device)(UsbIo *,void *);
+    void *config;
+    EFI_STATUS (EFIAPI *interface_desc)(UsbIo *,void *);
+};
+static UsbIo *tablet;
+static int tablet_errors;
+static void find_tablet(void){
+    EFI_GUID guid={0x2b2f68d6,0x0cd2,0x44cf,{0x8e,0x8b,0xbb,0xa2,0x0b,0x1b,0x5b,0x75}};
+    EFI_HANDLE *handles;UINTN count;
+    if(bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles))return;
+    for(UINTN i=0;i<count;i++){
+        UsbIo *usb;u8 d[18],iface[9];
+        if(bs->HandleProtocol(handles[i],&guid,(void **)&usb) || usb->device(usb,d) || usb->interface_desc(usb,iface))continue;
+        if(d[8]==0x27 && d[9]==6 && d[10]==1 && !d[11] && !iface[2] && iface[5]==3 && !iface[6] && !iface[7]){
+            tablet=usb;break;
+        }
+    }
+    bs->FreePool(handles);
+}
 static int input(int *x,int *y,int *click){
     EFI_SIMPLE_POINTER_STATE r;EFI_ABSOLUTE_POINTER_STATE a;int press=down;
     if(rel && !rel->GetState(rel,&r)){
@@ -43,13 +68,26 @@ static int input(int *x,int *y,int *click){
         if(mx && my){px=((u32)a.CurrentX*(W-1))/mx;py=((u32)a.CurrentY*(H-1))/my;}
         press=a.ActiveButtons&1;
     }
+    if(tablet){
+        u8 request[8]={0xa1,1,0,1,0,0,6,0},report[6]={0};UINT32 status;
+        if(tablet->control(tablet,request,0,50,report,6,&status) || status){
+            if(++tablet_errors>=3)tablet=NULL;
+        }
+        else {
+            tablet_errors=0;
+            int tx=report[1]+256*report[2],ty=report[3]+256*report[4];
+            if(tx || ty || report[0] || down){
+                px=min(W-1,tx*W/32768);py=min(H-1,ty*H/32768);press=report[0]&1;
+            }
+        }
+    }
     *x=px;*y=py;*click=press&&!down;down=press;
     EFI_INPUT_KEY k;
     if(st->ConIn->ReadKeyStroke(st->ConIn,&k))return -1;
     const u8 codes[]={0,0x48,0x50,0x4d,0x4b,0x47,0x4f,0x52,0x53,0x49,0x51,0x3b,0x3c,0x3d,0x3e,0x3f,0x40,0x41,0x42,0x43,0x44,0x85,0x86,1};
     if(k.ScanCode && k.ScanCode<sizeof(codes))return codes[k.ScanCode];
     int c=k.UnicodeChar;
-    return c=='\r'?0x1c:c==' '?0x39:c==27?1:c=='0'?11:c>='1'&&c<='9'?c-'1'+2:-1;
+    return c=='\r'?0x1c:c=='\t'?15:c==' '?0x39:c==27?1:c=='0'?11:c>='1'&&c<='9'?c-'1'+2:-1;
 }
 static int read64(void *disk,u32 block,void *buf){
     EFI_BLOCK_IO_PROTOCOL *io=disk;u32 n=(io->Media->LastBlock+1)>>7;
@@ -252,7 +290,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image,EFI_SYSTEM_TABLE *system){
     if(key==0x3c||key==0x86){
         m.setup=key==0x3c;EFI_TIME time={0};st->RuntimeServices->GetTime(&time,NULL);
         m.clock[0]=time.Year;m.clock[1]=time.Month;m.clock[2]=time.Day;m.clock[3]=time.Hour;m.clock[4]=time.Minute;m.clock[5]=time.Second;
+        find_tablet();
         selection=menu(&m);
+        tablet=NULL;
         if(m.apply_clock){time.Year=m.clock[0];time.Month=m.clock[1];time.Day=m.clock[2];time.Hour=m.clock[3];time.Minute=m.clock[4];time.Second=m.clock[5];st->RuntimeServices->SetTime(&time);}
     }
     if(m.linked)send_byte('!');trace(8,selection+1,0);

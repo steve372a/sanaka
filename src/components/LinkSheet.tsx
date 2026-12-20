@@ -14,6 +14,7 @@ declare global {
       ) => () => void;
       paths: (files: File[]) => string[];
       windows: boolean;
+      onUsbChange?: (cb: () => void) => () => void;
       caption: (action: string) => void;
       onMaximized: (callback: (maximized: boolean) => void) => () => void;
     };

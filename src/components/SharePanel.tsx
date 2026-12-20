@@ -120,7 +120,7 @@ export function SharePanel({
   return (
     <Sheet close={close}>
       <div className="link-row">
-        <h2>文件共享</h2>
+        <h2>{type && window.sanakaLink?.windows ? '文件共享与双向拖拽' : '文件共享'}</h2>
         <button aria-label="关闭" onClick={close}>
           ×
         </button>
@@ -162,16 +162,17 @@ export function SharePanel({
         </section>
         {type && window.sanakaLink?.windows && (
           <section>
-            <h3>拖放与文件剪贴板</h3>
-            <p>安装新版 Windows 增强功能后自动连接。拖放支持桌面、文件夹和 Windows 库的默认保存位置。</p>
+            <h3>双向拖拽</h3>
+            <p>可在电脑和虚拟机之间拖拽文件或文件夹，放到桌面或资源管理器中。无需开启共享盘。</p>
             {transfer ? (
               <>
-                <p role="status">{transfer.connected ? '已连接' : '等待增强功能连接，请确认已登录 Windows 且网卡可用。'}</p>
+                <p role="status">{transfer.connected ? '双向拖拽已连接' : '等待连接。请在虚拟机中安装新版 Sanaka 增强功能，登录 Windows 并确认网卡可用。'}</p>
                 <p>{transfer.clipboard ? '共享剪贴板已开启，虚拟机中复制的文件将传到本机临时目录并更新剪贴板。' : '共享剪贴板已关闭，仍可双向拖放。'}</p>
-                <button onClick={() => void change('filesStop')}>暂停本次传输</button>
+                <button onClick={() => void change('filesStop')}>暂停文件传输</button>
               </>
             ) : (
-              <button className="accent" onClick={() => void change('filesStart')}>开启传输</button>
+              <><p>双向拖拽需要用户网络。更改网络配置后，请将虚拟机关机再开机。</p>
+              <button className="accent" onClick={() => void change('filesStart')}>开启文件传输</button></>
             )}
           </section>
         )}

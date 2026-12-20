@@ -21,6 +21,9 @@ final class GuestView extends View {
     private volatile boolean closed;
     private volatile Closeable socket;
     private volatile DataOutputStream output;
+    private final Object displayGate=new Object();
+    private boolean local,visible,paused;
+    private DataOutputStream deferred;
     private Bitmap frame;
     private int width, height;
     private java.nio.ByteBuffer fullFrame;
@@ -68,7 +71,28 @@ final class GuestView extends View {
         setKeepScreenOn(true);
     }
 
+    @Override public void onVisibilityAggregated(boolean shown){
+        super.onVisibilityAggregated(shown);
+        visible=shown;
+        screenChanged();
+    }
+
+    void screenChanged(){
+        if(!local)return;
+        boolean show=visible && getContext().getSystemService(android.os.PowerManager.class).isInteractive();
+        DataOutputStream resume;
+        synchronized(displayGate){
+            paused=!show;
+            if(paused)return;
+            resume=deferred;
+            deferred=null;
+        }
+        if(resume!=null)send(out->{if(out==resume)request(out,false);});
+    }
+
     void connect(File path) {
+        local=true;
+        screenChanged();
         new Thread(()->{
             for (int i=0; i<60 && !closed && !VmService.busy; i++) {
                 try { Thread.sleep(50); } catch(InterruptedException ex) { return; }
@@ -261,6 +285,11 @@ final class GuestView extends View {
 
     private final byte[] updateRequest={3,0,0,0,0,0,0,0,0,0};
     private void request(DataOutputStream out,boolean incremental) throws IOException {
+        // Drain in-flight updates and control messages, but don't ask for invisible frames.
+        synchronized(displayGate){
+            if(paused){deferred=out;return;}
+            deferred=null;
+        }
         synchronized(out){
             updateRequest[1]=(byte)(incremental?1:0);
             updateRequest[6]=(byte)(width>>8);updateRequest[7]=(byte)width;

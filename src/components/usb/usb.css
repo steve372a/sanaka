@@ -1,0 +1,56 @@
+.usb-overlay{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:10px;background:#191c3066;backdrop-filter:blur(9px);-webkit-app-region:no-drag;animation:usb-fade .22s ease-out;color-scheme:light;color:#242633;font:15px/1.5 system-ui,'Microsoft YaHei UI',sans-serif;overflow:auto}
+.usb-sheet{box-sizing:border-box;background:#fff;border-radius:25px;width:min(780px,90vw,calc((80vh - 238px)*2.4));min-width:min(90vw,308px);max-height:80vh;max-height:80dvh;text-align:center;box-shadow:0 26px 80px -12px #12173245;overflow:auto;animation:usb-enter .4s cubic-bezier(.16,1,.3,1)}
+.usb-sheet[data-list=true]{width:min(485px,94vw)}
+.usb-sheet h2{font-size:clamp(19px,3vw,29px);line-height:1.3;font-weight:600;margin:26px 12px 6px;color:#242633}
+.usb-sheet p,.usb-status{margin:6px 18px 12px;color:#676d7d;overflow-wrap:anywhere;font-size:14px}
+.usb-sheet p[role=alert]{color:#a03925}
+.usb-sheet button,.usb-sheet label{cursor:pointer;font:inherit;touch-action:manipulation;color:inherit;background:none;box-shadow:none;border:none;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+.usb-stage{position:relative;aspect-ratio:2.4;background:linear-gradient(white,#f5f7fb 71%,#fbfbfe);isolation:isolate;margin-bottom:40px}
+.usb-heading p{white-space:nowrap;overflow-x:auto;scrollbar-width:none;touch-action:pan-x}
+.usb-heading p::-webkit-scrollbar{display:none}
+.usb-stage canvas,.usb-stage img{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.usb-stage button{position:absolute;inset:1% auto -36px 5%;width:40%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;transition:opacity .35s .15s;outline-offset:-4px;border-radius:20px}
+.usb-stage button+button{left:55%}
+.usb-stage strong{font-size:clamp(16px,2.2vw,21px);font-weight:600;transition:transform .2s,color .2s}
+.usb-stage span{font-size:14px;color:#737986;max-width:96%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.usb-stage button:hover strong,.usb-stage button:focus-visible strong{transform:translateY(-2px);color:#6651b8}
+.usb-moving button{opacity:0;pointer-events:none}
+.usb-status{font-size:13px;color:#676d7d;animation:usb-enter .28s ease-out}
+.usb-moving+.usb-status{position:relative;color:#423675;height:32px;line-height:32px;margin:-32px 12px 0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.usb-sheet footer{padding:18px 28px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px solid #ebedf3}
+.usb-sheet label{display:flex;gap:9px;align-items:center}
+.usb-sheet input{width:18px;height:18px;accent-color:#6053a2;margin:0;appearance:auto}
+.usb-sheet footer button{font-size:14px;padding:9px 11px;border-radius:23px;color:#594b90}
+.usb-sheet footer button:last-child{margin-left:auto;font-weight:600;padding-inline:23px;background:#f2effa}
+.usb-list{max-height:calc(80vh - 170px);overflow:auto;padding:10px 18px}
+.usb-list button{display:grid;text-align:left;width:100%;padding:14px 15px;border-radius:16px;overflow-wrap:anywhere;gap:4px}
+.usb-list button:hover,.usb-sheet footer button:hover{background:#f5f3fb}
+.usb-list span,.usb-list small{font-size:13px;color:#717688}
+.usb-sheet button:disabled{cursor:default}
+@media(max-width:740px),(max-height:690px){
+ .usb-sheet{border-radius:20px;width:min(90vw,calc((80vh - 194px)*2.4));font-size:13px}
+ .usb-sheet h2{font-size:19px;margin:14px 8px 4px}
+ .usb-sheet p,.usb-status{font-size:12px;margin:4px 10px 7px}
+ .usb-sheet footer{padding:10px 14px;gap:3px}.usb-sheet footer button{padding:7px 6px;font-size:13px}.usb-sheet footer button:last-child{padding-inline:15px}
+ .usb-stage{margin-bottom:36px}.usb-stage button{bottom:-33px}.usb-stage span{font-size:12px}
+}
+@media(orientation:landscape) and (max-height:540px){
+ .usb-sheet{width:min(85vw,calc((80vh - 143px)*2.4));border-radius:18px}
+ .usb-sheet[data-list=true]{width:min(440px,85vw)}
+ .usb-heading{padding:9px 12px 0}
+ .usb-heading h2{margin:0;font-size:16px;white-space:nowrap}
+ .usb-heading p{margin:2px 0 0;font-size:12px;line-height:17px}
+ .usb-sheet footer{padding:5px 14px}.usb-sheet footer button{padding-block:6px}
+ .usb-list{max-height:calc(80vh - 115px);padding-block:5px}
+ .usb-stage{margin-bottom:32px}.usb-stage button{bottom:-31px;line-height:1.2}.usb-stage strong{font-size:14px}.usb-stage span{font-size:11px}
+ .usb-status{margin:2px 9px 5px;font-size:11px;line-height:1.35}
+}
+@media(orientation:landscape) and (max-height:340px){
+ .usb-sheet{min-width:min(86vw,272px)}.usb-heading{padding:6px 10px 0}.usb-heading h2{font-size:14px}
+ .usb-stage button{flex-direction:row;align-items:flex-end;justify-content:center;bottom:-21px;gap:5px}
+ .usb-moving+.usb-status{height:23px;line-height:23px;margin-top:-23px}
+ .usb-stage button span{max-width:55%}.usb-stage{margin-bottom:23px}.usb-sheet label{font-size:12px}
+}
+@keyframes usb-enter{from{opacity:0;transform:translateY(12px) scale(.965)}}
+@keyframes usb-fade{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.usb-overlay,.usb-sheet,.usb-status{animation:none}}

@@ -15,6 +15,23 @@ static wstring child(wstring base,const wstring &name){
     base+=leaf(name);check(base.size()<MAX_PATH);return base;
 }
 static wstring windowClass(HWND h){wchar_t b[128]={};GetClassNameW(h,b,128);return b;}
+// A Windows library is a shell item. Let Explorer choose its configured save folder.
+// Resolve the Vista+ entry point dynamically so the same client still starts on NT 5.
+static wstring libraryFolder(const wstring &path){
+    if(path.size()<11 || _wcsicmp(path.c_str()+path.size()-11,L".library-ms"))return path;
+    using CreateItem=HRESULT(WINAPI*)(PCWSTR,IBindCtx*,REFIID,void**);
+    auto create=(CreateItem)GetProcAddress(GetModuleHandleW(L"shell32.dll"),"SHCreateItemFromParsingName");
+    IShellItem *item=NULL,*dest=NULL;IShellLibrary *lib=NULL;PWSTR name=NULL;
+    wstring result;
+    if(create && SUCCEEDED(create(path.c_str(),NULL,IID_PPV_ARGS(&item))) &&
+        SUCCEEDED(CoCreateInstance(__uuidof(ShellLibrary),NULL,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&lib))) &&
+        SUCCEEDED(lib->LoadLibraryFromItem(item,STGM_READ)) &&
+        SUCCEEDED(lib->GetDefaultSaveFolder(DSFT_DETECT,IID_PPV_ARGS(&dest))) &&
+        SUCCEEDED(dest->GetDisplayName(SIGDN_FILESYSPATH,&name)) && name)result=name;
+    CoTaskMemFree(name);
+    if(dest)dest->Release();if(lib)lib->Release();if(item)item->Release();
+    return result;
+}
 static wstring folder(const vector<string> &args,vector<wstring> *selected=NULL){
     check(args.size()==4);
     POINT p={LONG(atof(args[2].c_str())*(GetSystemMetrics(SM_CXSCREEN)-1)),LONG(atof(args[3].c_str())*(GetSystemMetrics(SM_CYSCREEN)-1))};
@@ -33,6 +50,7 @@ static wstring folder(const vector<string> &args,vector<wstring> *selected=NULL)
             break;
         }catch(...){}
     }
+    base=libraryFolder(base);
     check(directory(base));if(paste)return base;
     wstring target=windowClass(hit);
     check(target==L"SysListView32"||target==L"SHELLDLL_DefView"||target==L"DirectUIHWND");
@@ -109,9 +127,15 @@ static void download(const Channel &ch,const vector<string> &args,const vector<s
         for(auto it=made.rbegin();it!=made.rend();++it){if(it->dir)RemoveDirectoryW(it->path.c_str());else DeleteFileW(it->path.c_str());}
         RemoveDirectoryW(stage.c_str());throw;
     }RemoveDirectoryW(stage.c_str());
+    for(auto &r:roots)SHChangeNotify(r.dir?SHCNE_MKDIR:SHCNE_CREATE,SHCNF_PATHW|SHCNF_FLUSHNOWAIT,child(dest,r.name).c_str(),NULL);
+    SHChangeNotify(SHCNE_UPDATEDIR,SHCNF_PATHW|SHCNF_FLUSHNOWAIT,dest.c_str(),NULL);
 }
-static DWORD WINAPI fileWorker(void *arg){
-    CoInitialize(NULL);auto &ch=*(Connection*)arg;DWORD last=GetClipboardSequenceNumber();
+static DWORD WINAPI fileWorker(void *){
+    CoInitialize(NULL);Connection ch;DWORD last=GetClipboardSequenceNumber();
+    InterlockedExchange(&filesOnline,0);
+    // An unresponsive removable drive must never block drag and drop discovery.
+    while(!ch.discover() && WaitForSingleObject(stop,5000)==WAIT_TIMEOUT){}
+    if(!ch.port || ch.driveOnly){WaitForSingleObject(stop,INFINITE);CoUninitialize();return 0;}
     while(WaitForSingleObject(stop,100)==WAIT_TIMEOUT)try{
         string reply=ch.request("poll");InterlockedExchange(&filesOnline,1);
         if(reply.empty()||reply=="noclip"){

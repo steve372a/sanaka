@@ -170,3 +170,19 @@ menu.140	32-bit color	32 位色
 menu.141	Refresh test	刷新率测试
 menu.142	Animation	动画帧率
 menu.143	3D scenes	3D 场景
+menu.145	VM information	虚拟机信息
+menu.146	VM information	虚拟机信息
+menu.147	VM name	虚拟机名字
+menu.148	Boot images	第一、第二启动镜像
+menu.149	CPU cores	核心数量
+menu.150	Memory	内存
+menu.151	Renderer	渲染器
+menu.152	Acceleration	加速设置
+menu.153	Firmware type	固件类型
+menu.154	Legacy	Legacy
+menu.155	UEFI	UEFI
+menu.156	Software	软件渲染
+menu.157	OpenGL	OpenGL
+menu.158	Vulkan	Vulkan
+menu.159	Direct3D	Direct3D
+menu.160	→	→

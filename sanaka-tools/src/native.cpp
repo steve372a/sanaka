@@ -192,14 +192,39 @@ struct Connection:Channel {
 #include "share.hpp"
 #include "doctor.hpp"
 
+// On-demand PnP diagnostics also work when the serial channel is in use.
+static void usbStatus(HWND parent){
+    HDEVINFO list=SetupDiGetClassDevsW(NULL,L"USB",NULL,DIGCF_PRESENT|DIGCF_ALLCLASSES);
+    if(list==INVALID_HANDLE_VALUE){MessageBoxW(parent,L"无法读取 USB 设备列表。",L"Sanaka Tools",MB_ICONWARNING);return;}
+    SP_DEVINFO_DATA dev={};dev.cbSize=sizeof(dev);
+    wstring text;
+    for(DWORD i=0;SetupDiEnumDeviceInfo(list,i,&dev);i++){
+        WCHAR path[512]={},name[256]={};ULONG flags=0,problem=0;
+        if(!SetupDiGetDeviceInstanceIdW(list,&dev,path,512,NULL)||wcsncmp(path,L"USB\\VID_",8))continue;
+        if(!SetupDiGetDeviceRegistryPropertyW(list,&dev,SPDRP_FRIENDLYNAME,NULL,(BYTE*)name,sizeof(name),NULL) &&
+           !SetupDiGetDeviceRegistryPropertyW(list,&dev,SPDRP_DEVICEDESC,NULL,(BYTE*)name,sizeof(name),NULL))name[0]=0;
+        name[255]=0;
+        text+=*name?name:L"USB 设备";text+=L"  ("+wstring(path+4,17)+L")\n";
+        if(CM_Get_DevNode_Status(&flags,&problem,dev.DevInst,0)!=CR_SUCCESS)text+=L"无法查询驱动状态";
+        else if(flags&DN_HAS_PROBLEM)text+=L"设备管理器错误代码 "+std::to_wstring(problem);
+        else text+=(flags&DN_STARTED)?L"驱动已启动":L"驱动尚未启动";
+        text+=L"\n\n";
+    }
+    SetupDiDestroyDeviceInfoList(list);
+    if(text.empty())text=L"Windows 尚未识别到 USB 外设。\n\n";
+    text+=L"是否打开设备管理器检查驱动？";
+    if(MessageBoxW(parent,text.c_str(),L"Sanaka Tools · USB 设备",MB_ICONINFORMATION|MB_YESNO)==IDYES)
+        ShellExecuteW(parent,L"open",L"devmgmt.msc",NULL,NULL,SW_SHOW);
+}
+
 static NOTIFYICONDATAW icon={};
 static UINT taskbar;
 static wstring graphics=L"";
-static HANDLE workers[3]={};
+static HANDLE workers[4]={};
 static bool showingStatus=false;
 static void monitor(){
-    LPTHREAD_START_ROUTINE run[]={ClipboardWorker,shareWorker,live::worker};
-    for(int i=0;i<3;i++){
+    LPTHREAD_START_ROUTINE run[]={ClipboardWorker,shareWorker,live::worker,fileWorker};
+    for(unsigned i=0;i<ARRAYSIZE(workers);i++){
         if(workers[i] && WaitForSingleObject(workers[i],0)==WAIT_TIMEOUT)continue;
         if(workers[i])CloseHandle(workers[i]);
         workers[i]=CreateThread(NULL,0,run[i],stop,0,NULL);
@@ -208,7 +233,7 @@ static void monitor(){
 static vector<wstring> status(){
     LONG drive=live::letter?live::letter:driveOnline;
     return {automaticDrivers()?L"Sanaka Doctor · 每次开机检查一次驱动":L"Sanaka Doctor · 开机检查驱动已关闭",clipboardOnline?L"剪贴板 · 已连接":L"剪贴板 · 等待连接",
-        filesOnline?L"文件传输 · 已连接":L"文件传输 · 等待连接",
+        filesOnline?L"双向拖拽 · 已连接":L"双向拖拽 · 等待连接",
         drive>1?L"打开共享盘  ("+wstring(1,(wchar_t)drive)+L":)":drive?L"打开共享盘":L"共享盘 · 等待共享"};
 }
 static LRESULT CALLBACK message(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -218,23 +243,29 @@ static LRESULT CALLBACK message(HWND h,UINT msg,WPARAM w,LPARAM l){
         if(showingStatus)return 0;
         showingStatus=true;
         wstring text;for(auto &row:status())text+=row+L"\n";
-        MessageBoxW(h,(text+graphics).c_str(),L"Sanaka Tools",MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
+        if(w)text=filesOnline?
+            L"双向拖拽已连接\n\n把文件或文件夹拖进虚拟机的桌面或文件夹，也可以从虚拟机拖回电脑。无需开启共享盘或共享剪贴板。":
+            L"双向拖拽正在等待连接\n\n请在 Windows 版 Sanaka 的控制台中打开「更多 → 文件共享与双向拖拽」，检查是否暂停传输。\n\n请确认虚拟机使用用户网络，且网卡驱动已安装。更改网络配置后需要关机再开机。";
+        MessageBoxW(h,(w?text:text+graphics).c_str(),w?L"Sanaka Tools · 双向拖拽":L"Sanaka Tools",MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
         showingStatus=false;return 0;
     }
     if(msg==WM_APP+1 && (l==WM_RBUTTONUP||l==WM_LBUTTONUP||l==WM_CONTEXTMENU)){
         auto rows=status();HMENU menu=CreatePopupMenu();
-        for(unsigned i=0;i<3;i++)AppendMenuW(menu,MF_STRING,1,rows[i].c_str());
+        for(unsigned i=0;i<3;i++)AppendMenuW(menu,MF_STRING,i==2?7:1,rows[i].c_str());
         AppendMenuW(menu,MF_SEPARATOR,0,NULL);
         LONG shared=live::letter?live::letter:driveOnline;
         UINT flags=shared?MF_STRING:MF_GRAYED;
         AppendMenuW(menu,flags,2,rows[3].c_str());AppendMenuW(menu,MF_STRING,3,L"检查设备驱动…");
+        AppendMenuW(menu,MF_STRING,8,L"USB 设备与驱动状态…");
         AppendMenuW(menu,MF_STRING|(automaticDrivers()?MF_CHECKED:0),6,L"开机检查驱动");
         AppendMenuW(menu,MF_SEPARATOR,0,NULL);AppendMenuW(menu,MF_STRING,4,L"关于 Sanaka Tools…");AppendMenuW(menu,MF_STRING,5,L"退出增强功能");
         POINT p;GetCursorPos(&p);SetForegroundWindow(h);
         UINT id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,h,NULL);DestroyMenu(menu);PostMessageW(h,WM_NULL,0,0);
         if(id==1)PostMessageW(h,SHOW_STATUS,0,0);
+        if(id==7)PostMessageW(h,SHOW_STATUS,1,0);
         if(id==2&&shared)ShellExecuteW(h,L"open",(wstring(1,(wchar_t)shared)+L":\\").c_str(),NULL,NULL,SW_SHOW);
         if(id==3)doctor(false,true);
+        if(id==8)usbStatus(h);
         if(id==6)automaticDrivers(true);
         if(id==4)MessageBoxW(h,L"Sanaka Tools · Win32\nGPL 2.0\ngithub.com/steve372a/sanaka",L"关于 Sanaka Tools",MB_OK);
         if(id==5)PostMessageW(h,WM_CLOSE,0,0);return 0;
@@ -246,7 +277,8 @@ int WINAPI WinMain(HINSTANCE app,HINSTANCE,LPSTR args,int){
     const wchar_t *name=L"SanakaTools.Native";HWND prior=FindWindowW(name,NULL);
     if(strstr(args,"--stop")){if(prior)PostMessageW(prior,WM_CLOSE,0,0);return 0;}
     if(strstr(args,"--baseline")){doctor(true,false);return 0;}
-    if(prior){if(strstr(args,"--status")){SetForegroundWindow(prior);PostMessageW(prior,SHOW_STATUS,0,0);}return 0;}
+    bool drag=strstr(args,"--drag")!=NULL;
+    if(prior){if(drag||strstr(args,"--status")){SetForegroundWindow(prior);PostMessageW(prior,SHOW_STATUS,drag,0);}return 0;}
     auto dpi=(BOOL(WINAPI*)())GetProcAddress(GetModuleHandleW(L"user32"),"SetProcessDPIAware");if(dpi)dpi();
     WSADATA data;if(WSAStartup(MAKEWORD(2,2),&data))return 1;
     stop=CreateEventW(NULL,TRUE,FALSE,NULL);taskbar=RegisterWindowMessageW(L"TaskbarCreated");
@@ -263,8 +295,8 @@ int WINAPI WinMain(HINSTANCE app,HINSTANCE,LPSTR args,int){
         graphics=composition&&SUCCEEDED(composition(&on))&&on?L"Aero · 已开启":L"Aero · 桌面合成关闭";
         if(dwm)FreeLibrary(dwm);
     }
-    if(strstr(args,"--status"))PostMessageW(tray,SHOW_STATUS,0,0);
+    if(drag||strstr(args,"--status"))PostMessageW(tray,SHOW_STATUS,drag,0);
     MSG m;while(GetMessageW(&m,NULL,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
-    Shell_NotifyIconW(NIM_DELETE,&icon);SetEvent(stop);WaitForMultipleObjects(3,workers,TRUE,3000);
+    Shell_NotifyIconW(NIM_DELETE,&icon);SetEvent(stop);WaitForMultipleObjects(ARRAYSIZE(workers),workers,TRUE,3000);
     return 0;
 }

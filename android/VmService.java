@@ -18,6 +18,14 @@ public final class VmService extends Service {
     static volatile VmSnapshots.Session snapshots;
     private static boolean snapshotBusy;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private PowerManager.WakeLock cpuLock;
+    private volatile boolean destroyed;
+
+    // Main thread only. A VM can outlive any Activity and has no fixed time limit.
+    private void releaseCpu() {
+        if(cpuLock!=null && cpuLock.isHeld())cpuLock.release();
+        cpuLock=null;
+    }
 
     void update(String text) {
         message = text;
@@ -37,42 +45,17 @@ public final class VmService extends Service {
         startForeground(1,new Notification.Builder(this,"vm").setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("Sanaka").setContentText("虚拟机正在运行 · 点按返回").setContentIntent(open).setOngoing(true).build());
         update("正在启动 QEMU…");
+        try {
+            cpuLock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sanaka:VirtualMachine");
+            cpuLock.acquire();
+        } catch(SecurityException ex) { Log.w("Sanaka","CPU wake lock unavailable",ex); }
         worker.execute(()->{
-            Engine engine=new Engine(this,machineId);
-            GuestClipboard clipboard=new GuestClipboard(this,intent.getStringExtra("clipboard"));
-            Process listener=null;
-            String result="虚拟机已关闭";
-            try {
-                listener=VncListener.start(engine,machineId,intent.getStringExtra("vnc"));
-                Process child=engine.launch(intent.getStringExtra("arch"),intent.getStringArrayListExtra("args"));
-                synchronized(VmService.class){ snapshots=engine.snapshots; vm=child; }
-                engine.cores.start(child);
-                String biosId=machineId;
-                VmSnapshots.watchBios(engine.snapshots,child,value->{
-                    if(getSharedPreferences("workspace",0).edit().putString("bios-pending-"+biosId,String.valueOf(value)).commit())
-                        sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()).putExtra("bios",biosId));
-                },()->sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()).putExtra("bootFailure",biosId)));
-                clipboard.start();
-                update("正在连接显示器…");
-                int code=child.waitFor();
-                if(code!=0 && code!=143) throw new IOException("QEMU ("+code+")\n"+Engine.tail(engine.log));
-            } catch(Exception ex) {
-                Log.e("Sanaka","启动失败",ex);
-                result=String.valueOf(ex.getMessage()).contains("VNC") ? ex.getMessage() : Engine.usesVmvga(intent.getStringArrayListExtra("args"))
-                    ? "3D 虚拟机运行失败，请检查磁盘和显卡设置，或切换到标准 VGA 后重试"
-                    : "启动失败 · "+ex.getMessage();
-            } finally {
-                if(listener!=null)listener.destroy();
-                if(engine.cores!=null)engine.cores.stop();
-                engine.closeAudio();
-                clipboard.close();
-                synchronized(VmService.class){
-                    if(snapshots!=null && snapshots.request!=null)snapshots.request.finish("");
-                    vm=null; snapshots=null;
-                }
-                String usbFailure=SharedDirectory.close();
-                String status=usbFailure==null?result:usbFailure;
+            String result="虚拟机运行异常";
+            try { result=runMachine(intent); }
+            finally {
+                String status=result;
                 new Handler(Looper.getMainLooper()).post(()->{
+                    releaseCpu();
                     busy=false;
                     update(status);
                     stopForeground(STOP_FOREGROUND_REMOVE);
@@ -83,6 +66,56 @@ public final class VmService extends Service {
         return START_NOT_STICKY;
     }
 
+    private String runMachine(Intent intent) {
+        Engine engine=null;
+        GuestClipboard clipboard=null;
+        Process listener=null;
+        String result="虚拟机已关闭";
+        try {
+            engine=new Engine(this,machineId);
+            clipboard=new GuestClipboard(this,intent.getStringExtra("clipboard"));
+            listener=VncListener.start(engine,machineId,intent.getStringExtra("vnc"));
+            boolean auto=intent.getBooleanExtra("autoRenderer",false);
+            if(auto)update("正在检测 3D 渲染器…");
+            Process child=engine.launch(intent.getStringExtra("arch"),intent.getStringArrayListExtra("args"),intent.getBooleanExtra("openGL",false),auto);
+            if(auto)update("正在启动 QEMU…");
+            synchronized(VmService.class){ snapshots=engine.snapshots; vm=child; }
+            if(destroyed)child.destroy();
+            engine.cores.start(child);
+            String biosId=machineId;
+            VmSnapshots.watchBios(engine.snapshots,child,value->{
+                if(getSharedPreferences("workspace",0).edit().putString("bios-pending-"+biosId,String.valueOf(value)).commit())
+                    sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()).putExtra("bios",biosId));
+            },()->sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()).putExtra("bootFailure",biosId)));
+            clipboard.start();
+            update("正在连接显示器…");
+            int code=child.waitFor();
+            if(code!=0 && code!=143) throw new IOException("QEMU ("+code+")\n"+Engine.tail(engine.log));
+        } catch(Exception ex) {
+            Log.e("Sanaka","启动失败",ex);
+            result=String.valueOf(ex.getMessage()).matches(".*(VNC|3D 渲染器).*") ? ex.getMessage() : Engine.usesVmvga(intent.getStringArrayListExtra("args"))
+                ? "3D 虚拟机运行失败，请检查磁盘和显卡设置，或切换到标准 VGA 后重试"
+                : "启动失败 · "+ex.getMessage();
+        } finally {
+            // Startup can fail after QEMU has launched, before waitFor completes.
+            Process child=vm;
+            if(child!=null && child.isAlive())child.destroy();
+            if(listener!=null)listener.destroy();
+            if(engine!=null){
+                if(engine.cores!=null)engine.cores.stop();
+                engine.closeAudio();
+            }
+            if(clipboard!=null)clipboard.close();
+            synchronized(VmService.class){
+                if(snapshots!=null && snapshots.request!=null)snapshots.request.finish("");
+                vm=null; snapshots=null;
+            }
+            String usbFailure=SharedDirectory.close();
+            if(usbFailure!=null)result=usbFailure;
+        }
+        return result;
+    }
+
     static synchronized VmSnapshots.Session beginUSB(String id)throws IOException{
         if(vm==null||snapshots==null||!id.equals(machineId)||snapshotBusy||snapshots.request!=null)throw new IOException("请等待磁盘操作完成");
         snapshotBusy=true;return snapshots;
@@ -91,7 +124,7 @@ public final class VmService extends Service {
     static String snapshot(String id,VmSnapshots.Session expected,String op,String tag) {
         synchronized(VmService.class){
             if(expected==null || snapshots!=expected || !id.equals(machineId) || vm==null)return VmSnapshots.error("offline");
-            if(snapshotBusy || SharedDirectory.mounted || expected.request!=null)return VmSnapshots.error("busy");
+            if(snapshotBusy || SharedDirectory.mounted || !expected.physical.isEmpty() || expected.request!=null)return VmSnapshots.error("busy");
             snapshotBusy=true;
         }
         try(VmSnapshots client=new VmSnapshots(expected)) {
@@ -156,6 +189,8 @@ public final class VmService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed=true;
+        releaseCpu();
         if(vm!=null) power(true);
         super.onDestroy();
     }

@@ -3,11 +3,61 @@ import { expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { prepare, request, updateClipboard } from './FileTransfer';
+import { prepare, request, Transfer, updateClipboard } from './FileTransfer';
 import { folder, stop as stopShare } from './SharedDirectory';
 
 const pc = { system: { arch: 'x86_64', machine_type: 'pc-q35-9.2' }, network: { enabled: true, mode: 'user' } };
 const runtime = { getMachineState: () => ({ status: 'running' }) };
+it('round-trips a folder without a shared drive or clipboard and removes staging files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'Sanaka drag '));
+  const target = path.join(root, 'out');
+  const source = path.join(root, '资料');
+  const notices = [];
+  const transfer = new Transfer(message => notices.push(message), () => { throw Error('unexpected clipboard'); });
+  transfer.clipboardEnabled = false;
+  try {
+    await fs.mkdir(target);
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, '空.txt'), '');
+    await fs.writeFile(path.join(source, 'data'), Buffer.from([0, 255, 17]));
+    const { code } = await transfer.open();
+    const [port, key] = code.split('-');
+    const send = async (route, body, name) => {
+      const headers = { 'X-Sanaka': key, Connection: 'close' };
+      if (name) headers['X-Name'] = name;
+      const res = await fetch(`http://127.0.0.1:${port}/${route}`, {
+        headers, method: body === undefined ? 'GET' : 'POST', body
+      });
+      expect(res.status).toBe(200);
+      return Buffer.from(await res.arrayBuffer());
+    };
+    expect(String(await send('poll'))).toBe('noclip');
+    expect(await transfer.send([source], 'drop', 0.2, 0.7)).toBe(true);
+    const [first, ...entries] = String(await send('poll')).trim().split('\n');
+    const id = first.split(' ')[0];
+    expect(first).toBe(`${id} drop 0.2 0.7`);
+    const files = [];
+    for (const [index, entry] of entries.entries()) {
+      const [kind, name] = entry.split(' ');
+      files.push([kind, name, kind === 'f' ? await send(`get/${id}/${index}`) : '']);
+    }
+    await send(`done/${id}/ok`, '');
+    expect(notices.at(-1)).toBe('已传到虚拟机');
+    expect(await transfer.drag(0.4, 0.5, async () => target)).toBe(true);
+    expect(String(await send('poll'))).toBe('export 0 0.4 0.5');
+    const batch = String(await send('begin/drag/3', ''));
+    for (const [kind, name, body] of files) await send(`${kind === 'd' ? 'dir' : 'file'}/${batch}`, body, name);
+    await send(`commit/${batch}/drag`, '');
+    expect(notices.at(-1)).toBe('文件已保存到目标文件夹');
+    expect(await fs.readdir(target)).toEqual(['资料']);
+    for (const name of ['空.txt', 'data']) {
+      expect(await fs.readFile(path.join(target, '资料', name))).toEqual(await fs.readFile(path.join(source, name)));
+    }
+  } finally {
+    transfer.stop();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 it('uses a private per-boot channel, respects pause and separates clipboard consent from dragging', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'Sanaka VM '));
   const boots = [];

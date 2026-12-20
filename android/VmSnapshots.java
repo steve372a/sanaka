@@ -38,11 +38,14 @@ final class VmSnapshots implements Closeable {
         final String mediaToken=UUID.randomUUID().toString();
         final Documents documents;
         int discSet=-1;
+        final Map<String,String> physical=new java.util.concurrent.ConcurrentHashMap<>();
+        final String usbBus;
         String discIdentity;
         final String key;
         final boolean temporary;
         Session(Engine engine, List<String> args) throws Exception {
             home=engine.home;
+            usbBus=args.contains("usb-ehci,id=snehci")?"snehci.0":args.contains("qemu-xhci,id=snxhci")?"snxhci.0":null;
             documents=engine.documents;
             boolean sanaka=args.contains("-bios") || args.contains("-kernel");
             canReset=!args.contains("-no-reboot") && sanaka;
@@ -199,6 +202,42 @@ final class VmSnapshots implements Closeable {
             if(result.has("error"))throw new IOException("QMP failed: "+name);
             return result.get("return");
         }
+    }
+    void connectUsb(int descriptor,String key,boolean highSpeed)throws Exception {
+        socket.setSoTimeout(12000);
+        int set;
+        try(android.os.ParcelFileDescriptor fd=android.os.ParcelFileDescriptor.fromFd(descriptor)){
+            socket.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});
+            try { set=((JSONObject)execute("add-fd",new JSONObject())).getInt("fdset-id"); }
+            finally { socket.setFileDescriptorsForSend(null); }
+        }
+        String tag="physical-"+UUID.randomUUID();
+        try {
+            JSONObject args=new JSONObject().put("driver","usb-host").put("id",tag).put("hostdevice","/dev/fdset/"+set);
+            if(session.usbBus!=null && (highSpeed||session.usbBus.startsWith("snxhci")))args.put("bus",session.usbBus);
+            execute("device_add",args);
+            session.physical.put(key,tag);
+            if(!Boolean.TRUE.equals(execute("qom-get",new JSONObject().put("path","/machine/peripheral/"+tag).put("property","attached"))))throw new IOException("USB 设备未连接");
+        } catch(Exception e){
+            if(session.physical.containsKey(key))disconnectUsb(key);
+            throw e;
+        } finally {execute("remove-fd",new JSONObject().put("fdset-id",set));}
+    }
+    private boolean usbPresent(String tag)throws Exception{
+        JSONArray list=(JSONArray)execute("qom-list",new JSONObject().put("path","/machine/peripheral"));
+        for(int i=0;i<list.length();i++)if(tag.equals(list.getJSONObject(i).optString("name")))return true;
+        return false;
+    }
+    void disconnectUsb(String key)throws Exception {
+        socket.setSoTimeout(10000);
+        String tag=session.physical.get(key);
+        if(tag==null)return;
+        if(usbPresent(tag))execute("device_del",new JSONObject().put("id",tag));
+        for(int i=0;i<40;i++){
+            if(!usbPresent(tag)){session.physical.remove(key);return;}
+            Thread.sleep(75);
+        }
+        throw new IOException("请先在虚拟机内安全弹出设备");
     }
     void changeDisc(File disc)throws Exception {
         int next=-1;

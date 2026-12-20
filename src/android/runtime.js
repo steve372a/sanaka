@@ -1,4 +1,4 @@
-import { QemuCommandBuilder } from '../../runtime/QemuCommandBuilder';
+import { QemuCommandBuilder, biosInfo } from '../../runtime/QemuCommandBuilder';
 import { resolveUefiFirmware } from './QemuHost';
 import { applyControlledEdit, buildArgList, buildFullQemuCommandArgs, normalizeCustomArgs, removeControlledArg } from '../../runtime/QemuArgsSync';
 
@@ -19,7 +19,7 @@ export function command(machine, preview = false) {
   if (!guests.includes(m.system.arch)) throw new Error('请选择虚拟机的系统架构');
   if (!environment.accelerators.includes(m.system.accelerator)) throw new Error('手机上请选择 TCG 或 MTTCG 加速');
   if (m.network.enabled && m.network.mode !== 'user') throw new Error('Android 暂不支持桥接，请使用用户网络');
-  if (m.display.gpu === 'vmvga' && (!hasVmvga || !['i386','x86_64'].includes(m.system.arch))) throw new Error('VMware SVGA 3D 需要支持 Vulkan 的 Android 3D 运行组件和 x86 虚拟机');
+  if (m.display.gpu === 'vmvga' && (!hasVmvga || !['i386','x86_64'].includes(m.system.arch))) throw new Error('VMware SVGA 3D 需要 Vulkan 或 OpenGL 运行组件和 x86 虚拟机');
   if (m.advanced.audio_backend !== 'auto' && !preview) throw new Error('手机上请将音频后端设为自动');
   m.media.iso = leaf(m.media.iso);
   m.media.floppy = leaf(m.media.floppy);
@@ -33,8 +33,12 @@ export function command(machine, preview = false) {
     disk.format = disk.path.split('.').pop();
   }
   const language = JSON.parse(window.SanakaNative?.read('settings') || '{}').language ?? 'zh-CN';
-  return builder.build({ machine: m, environment, host: { platform: 'android', language, biosDir: 'bios', resolveUefiFirmware },
+  const result = builder.build({ machine: m, environment, host: { platform: 'android', language, biosDir: 'bios', resolveUefiFirmware },
     runtimePaths: { runtimeDir: '.' }, displayConfig: {} });
+  if (!preview && result.args.some(arg => arg.startsWith('name=opt/sanaka/hold,string='))) {
+    result.args.push('-fw_cfg', biosInfo(machine, result.accelerator, m.display.renderer === 'opengl' ? 'opengl' : 'vulkan'));
+  }
+  return result;
 }
 
 function controlled(machine) {

@@ -3,9 +3,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { DiskInterface, SakaMachine } from '../domain/schemas';
 import { SectionCard, StatusChip } from '../components/Field';
 import { GpuCompatibility } from '../android/GpuCompatibility';
+import '../styles/renderer.css';
 import { EnhancementsGuide } from '../components/EnhancementsGuide';
 import { VncSettings } from '../components/VncSettings';
 import { MaterialSelect } from '../components/MaterialSelect';
+import { HardwareIcon } from '../components/HardwareIcon';
+import { SettingsDisclosure } from '../components/SettingsDisclosure';
+import '../styles/builder-hardware.css';
 import { DiskImageManager } from '../components/DiskImageManager';
 import { Checkbox } from '../components/Checkbox';
 import { QemuArgsList } from '../components/QemuArgsList';
@@ -548,7 +552,11 @@ export function MachineBuilderPage() {
     }
   }
   const [vncPending, setVncPending] = useState(false);
-  const isSaveDisabled = isTitleEmpty || invalidCpu || invalidRam || invalidCores || vncPending;
+  const [customFirmwareFor, setCustomFirmwareFor] = useState<string | null>(null);
+  const firmware = draft?.machine.advanced.firmware;
+  const customFirmware = customFirmwareFor === draft?.machine.id || !!firmware?.code_path || !!firmware?.vars_path;
+  const missingCode = system?.uefi && customFirmware && !firmware?.code_path;
+  const isSaveDisabled = isTitleEmpty || invalidCpu || invalidRam || invalidCores || vncPending || missingCode;
 
   const openWebFilePicker = (target: 'iso' | 'firmware-code' | 'firmware-vars', currentValue: string) => {
     if (isExternalWebResource(currentValue)) {
@@ -624,6 +632,8 @@ export function MachineBuilderPage() {
     return fallbackMachineTypeOptions;
   }, [isCustomTemplate, machine?.system.arch]);
   const usesVmvga = machine?.display.gpu === 'vmvga';
+  const renderer = machine?.display.renderer ?? 'default';
+  const usesGL = usesVmvga && renderer === 'opengl';
   const whpx3d = runtimeEnvironment?.platform === 'win32' && runtimeEnvironment.binaries.vmvga?.whpx;
   const canUseVmvga = ['x86_64','i386'].includes(machine?.system.arch ?? '') && runtimeEnvironment?.binaries?.vmvga?.found;
   const acceleratorOptions = getSupportedAccelerators({
@@ -752,6 +762,7 @@ export function MachineBuilderPage() {
   const isEditingExisting = Boolean(draft.filePath);
   const defaultDiskInterface = defaultDiskInterfaceForMachine(machine);
   const supportsUefi = supportsUefiForMachine(machine, androidHost);
+  const sanakaUefi = supportsUefi && ['i386','x86_64'].includes(machine.system.arch);
   const primaryActionLabel = isEditingExisting ? t('builder.actions.save') : t('app.create');
 
   const saveAndOpenDetails = async () => {
@@ -1025,11 +1036,12 @@ export function MachineBuilderPage() {
           </SectionCard>
 
           <SectionCard title={t('builder.sections.hardware')} description={t('builder.descriptions.hardware')}>
-            <div className="field-grid">
+            <div className="field-grid hardware-grid">
               <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.arch')}</span>
                 <MaterialSelect
                   label={t('builder.labels.arch')}
+                  icon={<HardwareIcon name="arch" />}
                   value={machine.system.arch}
                   options={visibleArchOptions}
                   rawValues={settings.experimental.rawQemuValues}
@@ -1084,6 +1096,7 @@ export function MachineBuilderPage() {
                 <div>
                   <MaterialSelect
                     label={t('builder.labels.accelerator')}
+                    icon={<HardwareIcon name="accelerator" />}
                     value={machine.system.accelerator}
                     options={acceleratorOptions}
                     rawValues={settings.experimental.rawQemuValues}
@@ -1103,6 +1116,7 @@ export function MachineBuilderPage() {
                 <span className="field__label">{t('builder.labels.machineType')}</span>
                 <MaterialSelect
                   label={t('builder.labels.machineType')}
+                  icon={<HardwareIcon name="machine" />}
                   value={machine.system.machine_type}
                   options={visibleMachineTypeOptions}
                   rawValues={settings.experimental.rawQemuValues}
@@ -1111,6 +1125,7 @@ export function MachineBuilderPage() {
               </div>
               <label className="field form-row-align">
                 <span className="field__label">{t('builder.labels.memory')}</span>
+                <span className="hardware-input"><HardwareIcon name="memory" />
                 <input
                   type="number"
                   min={64}
@@ -1122,12 +1137,14 @@ export function MachineBuilderPage() {
                   onChange={event => editNumber('memory_mib',event.currentTarget.value)}
                   onBlur={() => { if (!invalidRam) setRamText(undefined); }}
                 />
+                </span>
               </label>
               {invalidRam && <span className="field__hint" role="alert">64 – 262144 MiB</span>}
               <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.cpuModel')}</span>
                 <MaterialSelect
                   label={t('builder.labels.cpuModel')}
+                  icon={<HardwareIcon name="cpu" />}
                   value={customCpu ? 'custom' : cpuModel}
                   options={[
                     { value: '', label: t('builder.labels.cpuAuto') + (usesVmvga && machine.system.accelerator !== 'whpx' ? ' (max)' : '') },
@@ -1143,8 +1160,10 @@ export function MachineBuilderPage() {
               {customCpu && (
                 <label className="field form-row-align">
                   <span className="field__label">{t('builder.labels.cpuCustomLabel')}</span>
+                  <span className="hardware-input"><HardwareIcon name="custom" />
                   <input type="text" value={cpuModel} aria-invalid={invalidCpu} placeholder={t('builder.labels.cpuAuto')}
                     onChange={(event) => updateCpu(event.target.value)} />
+                  </span>
                   {invalidCpu && <span className="field__hint" role="alert" style={{ color: 'var(--danger)' }}>
                     {t('builder.labels.cpuInvalid')}
                   </span>}
@@ -1152,6 +1171,7 @@ export function MachineBuilderPage() {
               )}
               <label className="field form-row-align">
                 <span className="field__label">{t('builder.labels.cpuCores')}</span>
+                <span className="hardware-input"><HardwareIcon name="cores" />
                 <input
                   type="number"
                   min={1}
@@ -1163,12 +1183,14 @@ export function MachineBuilderPage() {
                   onChange={event => editNumber('cpu_cores',event.currentTarget.value)}
                   onBlur={() => { if (!invalidCores) setCoreText(undefined); }}
                 />
+                </span>
               </label>
               {invalidCores && <span className="field__hint" role="alert">{t('builder.labels.cpuCores')} 1 – 64</span>}
               <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.soundCard')}</span>
                 <MaterialSelect
                   label={t('builder.labels.soundCard')}
+                  icon={<HardwareIcon name="sound" />}
                   value={machine.system.sound_card}
                   options={visibleSoundOptions}
                   rawValues={settings.experimental.rawQemuValues}
@@ -1179,6 +1201,7 @@ export function MachineBuilderPage() {
                 <span className="field__label">{t('builder.labels.gpu')}</span>
                 <MaterialSelect
                   label={t('builder.labels.gpu')}
+                  icon={<HardwareIcon name="gpu" />}
                   value={machine.display.gpu}
                   options={visibleGpuOptions}
                   rawValues={settings.experimental.rawQemuValues}
@@ -1188,14 +1211,13 @@ export function MachineBuilderPage() {
                         ? { ...current.system, accelerator: 'mttcg' } : current.system,
                       display: { ...current.display, gpu: nextValue }
                     }));
-                    if (androidHost && nextValue === 'vmvga') setBuilderDialog('gpu');
                   }}
                 />
+              </div>
                 {usesVmvga && <div className="field__hint gpu-hint" style={{gridColumn:'1 / -1'}}>
                   {t(canUseVmvga ? (whpx3d ? 'builder.labels.vmvgaWhpx' : 'builder.labels.vmvgaHint') : 'builder.labels.vmvgaMissing')}
-                  {androidHost && <button type="button" onClick={()=>setBuilderDialog('gpu')}>测试 3D 兼容性</button>}
+                  {androidHost && !usesGL && <button type="button" onClick={()=>setBuilderDialog('gpu')}><HardwareIcon name="test" />测试 Vulkan 兼容性</button>}
                 </div>}
-              </div>
             </div>
           </SectionCard>
 
@@ -1286,6 +1308,44 @@ export function MachineBuilderPage() {
               change={vnc => updateDraft(current => current.id === machine.id ? { ...current, network: { ...current.network, vnc } } : current)} />}
             <div style={{ marginBottom: '20px' }}>
               <div className="field-grid">
+                {usesVmvga && canUseVmvga && (androidHost || runtimeEnvironment?.platform === 'win32') &&
+                  <div className="form-row-align renderer-row">
+                    <span className="field__label">{t('builder.labels.renderer')}</span>
+                    <div className="renderer-picker">
+                      <div className="renderer-switch" role="radiogroup" aria-label={t('builder.labels.renderer')} data-mode={renderer}>
+                        {(['auto','default','opengl'] as const).map(value => {
+                          const gl = value === 'opengl';
+                          return <label key={value}>
+                            <input type="radio" name="vm-renderer" value={value} checked={value === renderer}
+                              aria-describedby={value === 'default' ? undefined : `renderer-${value}-hint`}
+                              onChange={() => updateDraft(current => ({ ...current, display: { ...current.display, renderer: value } }))} />
+                            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round">
+                              {value === 'auto' ? <><path d="M10 3c.9 6.4 2.6 8.1 9 9-6.4.9-8.1 2.6-9 9-.9-6.4-2.6-8.1-9-9 6.4-.9 8.1-2.6 9-9Z"/><path d="M19 1v6m-3-3h6m-2 12v4m-2-2h4"/></>
+                                : gl ? <><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/><path d="m7.5 4.5 9 5"/></>
+                                : <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>}
+                            </svg>
+                            {value === 'auto' ? t('builder.labels.rendererAuto') : gl ? 'OpenGL' : androidHost ? 'Vulkan' : 'Direct3D'}
+                          </label>;
+                        })}
+                      </div>
+                      <div className="renderer-expand" data-open={renderer === 'auto'} aria-hidden={renderer !== 'auto'}>
+                        <div><div className="renderer-warning renderer-info" role="status" id="renderer-auto-hint">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9.25"/><path d="M12 11v5.5M12 7.5v.2"/>
+                          </svg>
+                          <span>{t('builder.labels.rendererAutoHint')}</span>
+                        </div></div>
+                      </div>
+                      <div className="renderer-expand" data-open={usesGL} aria-hidden={!usesGL}>
+                        <div><div className="renderer-warning" role="status" id="renderer-opengl-hint">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                            <path d="M10.3 4a2 2 0 0 1 3.4 0l8.2 14a2 2 0 0 1-1.7 3H3.8a2 2 0 0 1-1.7-3zM12 9v5m0 3v.1"/>
+                          </svg>
+                          <span>{t('builder.labels.glWarning')}</span>
+                        </div></div>
+                      </div>
+                    </div>
+                  </div>}
                 <div className="form-row-align form-row-align--top">
                   <span className="field__label">{t('builder.labels.displayFrontend')}</span>
                   <div className="info-panel">
@@ -1306,6 +1366,7 @@ export function MachineBuilderPage() {
 
           <SectionCard title={t('builder.sections.advanced')} description={t('builder.descriptions.advanced')}>
             <div className="field-grid">
+              <div className="uefi-settings">
               <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.uefi')}</span>
                 <div>
@@ -1335,16 +1396,16 @@ export function MachineBuilderPage() {
                 </div>
               </div>
 
-              {machine.system.uefi && supportsUefi && (
-                <div className="firmware-config" style={{ marginTop: '16px', padding: '16px', background: 'var(--panel-muted)', borderRadius: '8px' }}>
+              <SettingsDisclosure open={machine.system.uefi && supportsUefi}>
+                <div className="firmware-config">
                   <div className="form-row-align" style={{ marginBottom: '12px' }}>
                     <span className="field__label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '18px', height: '18px', display: 'inline-flex' }}><FirmwareIcon /></span>
                       {t('builder.labels.firmwareSource')}
                     </span>
-                    <div style={{ display: 'flex', gap: '8px' }}>
+                    <div className="firmware-switch" data-custom={customFirmware} role="group" aria-label={t('builder.labels.firmwareSource')}>
                       <button
-                        className={!machine.advanced.firmware?.code_path ? 'button button--primary' : 'button button--secondary'}
+                        aria-pressed={!customFirmware}
                         type="button"
                         aria-disabled={isWebMode() && (
                           isExternalWebResource(machine.advanced.firmware?.code_path)
@@ -1358,6 +1419,7 @@ export function MachineBuilderPage() {
                             showWebModificationNotice();
                             return;
                           }
+                          setCustomFirmwareFor(null);
                           updateDraft((current) => ({
                             ...current,
                             advanced: {
@@ -1367,34 +1429,35 @@ export function MachineBuilderPage() {
                           }));
                         }}
                       >
-                        {t('builder.firmware.auto')}
+                        <HardwareIcon name="firmware" />{sanakaUefi ? 'Sanaka UEFI' : t('builder.firmware.auto')}
                       </button>
                       <button
-                        className={machine.advanced.firmware?.code_path ? 'button button--primary' : 'button button--secondary'}
+                        aria-pressed={customFirmware}
                         type="button"
-                        onClick={() => updateDraft((current) => ({
-                          ...current,
-                          advanced: {
-                            ...current.advanced,
-                            firmware: { code_path: current.advanced.firmware?.code_path || '', vars_path: current.advanced.firmware?.vars_path || '' }
-                          }
-                        }))}
+                        onClick={() => {
+                          setCustomFirmwareFor(machine.id);
+                          if (!machine.advanced.firmware) updateDraft(current => ({ ...current,
+                            advanced: { ...current.advanced, firmware: { code_path: '', vars_path: '' } }
+                          }));
+                        }}
                       >
-                        {t('builder.firmware.custom')}
+                        <HardwareIcon name="file" />{t('builder.firmware.custom')}
                       </button>
                     </div>
                   </div>
 
-                  <p className="field__hint" style={{ marginBottom: '16px', fontSize: '0.85rem' }}>
-                    {!machine.advanced.firmware?.code_path
-                      ? t('builder.descriptions.firmwareAuto')
+                  <p className="field__hint firmware-hint" key={String(customFirmware)}>
+                    {!customFirmware
+                      ? t(sanakaUefi ? 'builder.descriptions.sanakaUefi' : 'builder.descriptions.firmwareAuto')
+                      : !machine.advanced.firmware?.code_path ? t('builder.descriptions.firmwareChoose')
                       : !machine.advanced.firmware?.vars_path
                         ? t('builder.descriptions.firmwareCodeOnly')
                         : t('builder.descriptions.firmwareCustom')}
                   </p>
 
+                  <SettingsDisclosure open={customFirmware}>
                   {machine.advanced.firmware?.code_path !== undefined && (
-                    <>
+                    <div className="firmware-files">
                       <div className="form-row-align form-row-align--top" style={{ marginBottom: '12px' }}>
                         <span className="field__label">{t('builder.labels.firmwareCode')}</span>
                         <div className="path-picker-card" style={{ flex: 1 }}>
@@ -1532,12 +1595,14 @@ export function MachineBuilderPage() {
                           {getWebResourceDisplayName(machine.advanced.firmware.vars_path)}
                         </span>
                       )}
-                    </>
+                    </div>
                   )}
+                  </SettingsDisclosure>
                 </div>
-              )}
+              </SettingsDisclosure>
+              </div>
 
-              <div className="form-row-align" style={{ marginTop: '16px' }}>
+              <div className="form-row-align">
                 <span className="field__label">{t('builder.labels.audioBackend')}</span>
                 <MaterialSelect
                   label={t('builder.labels.audioBackend')}

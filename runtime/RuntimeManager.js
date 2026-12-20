@@ -12,6 +12,7 @@ const { snapshotKey, snapshots } = require('./VmSnapshots');
 const { QmpClient } = require('./QmpClient');
 const {
   QemuCommandBuilder,
+  biosInfo,
   deriveStableMacAddress
 } = require('./QemuCommandBuilder');
 const { buildFullQemuCommandArgs } = require('./QemuArgsSync');
@@ -21,6 +22,7 @@ const { IsoImageService } = require('./IsoImageService');
 const { SanakaToolsService } = require('./SanakaToolsService');
 const { WebAudioBridge } = require('./WebAudioBridge');
 const { QemuPathProxy } = require('./QemuPathProxy');
+const { selectRenderer } = require('./RendererSelection');
 
 const MACHINE_CONFIG_FILE = 'machine.svm';
 const STOP_GRACE_TIMEOUT_MS = 8000;
@@ -431,7 +433,7 @@ class RuntimeManager {
     const settings = await this.loadSettings();
     const root = this.app.isPackaged ? this.resourcesPath : path.join(__dirname, '..');
     return { platform: this.platform, arch: this.arch, language: settings?.language ?? 'zh-CN',
-      biosDir: path.join(root, 'firmware') };
+      biosDir: path.join(root, 'firmware'), bundledEdk2: path.join(root, 'firmware', 'edk2') };
   }
 
   async previewMachineCommand(machinePath) {
@@ -685,6 +687,12 @@ class RuntimeManager {
       };
     }
 
+    let renderer;
+    try {
+      renderer = await selectRenderer(machine.display, this.platform, buildResult.binaryPath, pathProxyLogs);
+    } catch (error) {
+      return { ok: false, error: error.message, state: null };
+    }
     // Keep the per-boot channel out of previews, command logs and snapshot keys.
     let files;
     if (this.prepareFiles) {
@@ -701,9 +709,18 @@ class RuntimeManager {
       ? await allocatePort({start:48000,end:48999,exclude}).catch(() => null) : null;
     if (livePort) launchArgs.push('-serial',`tcp:127.0.0.1:${livePort},server=on,wait=off,nodelay=on`);
     const biosMenu = launchArgs.some(arg => arg.startsWith('name=opt/sanaka/hold,string='));
-    if (biosMenu) launchArgs.push('-chardev', 'ringbuf,id=snmenu,size=256',
+    if (biosMenu) launchArgs.push('-fw_cfg', biosInfo(machine, buildResult.accelerator, renderer),
+      '-chardev', 'ringbuf,id=snmenu,size=256',
       '-device', 'isa-debugcon,iobase=0x50c,readback=0x53,chardev=snmenu');
     const env = { ...process.env };
+    delete env.SANAKA_RENDERER;
+    if (renderer === 'opengl') {
+      if (this.platform !== 'win32' || !fs.existsSync(path.join(path.dirname(buildResult.binaryPath), 'sanakagl.dll'))) {
+        files?.dispose();
+        return { ok: false, error: '当前运行组件不包含 SanakaGL，请更新 Sanaka 或切回默认渲染器。', state: null };
+      }
+      env.SANAKA_RENDERER = 'opengl';
+    }
     if (biosMenu && machine.disks?.length && machine.system.boot_order === 'disk'
         && !launchArgs.includes('-loadvm') && !launchArgs.includes('-incoming')) {
       const hold = machine.system.bios_hold;
@@ -769,6 +786,7 @@ class RuntimeManager {
       process: child,
       livePort,
       qmpClient: null,
+      usbController: buildResult.args.includes('usb-ehci,id=snehci') ? 'snehci.0' : buildResult.args.includes('qemu-xhci,id=snxhci') ? 'snxhci.0' : null,
       snapshotKey: snapshotKey(machine.id, path.basename(buildResult.binaryPath), buildResult.args),
       temporaryDisks: buildResult.args.includes('-snapshot'),
       noReboot: launchArgs.includes('-no-reboot'),
@@ -939,7 +957,7 @@ class RuntimeManager {
 
   async snapshot({ machineId, operation, tag } = {}) {
     const record = this.registry.get(machineId);
-    if (record?.usbBusy || record?.usbMounted) return { ok: false, error: 'busy' };
+    if (record?.usbBusy || record?.usbMounted || record?.physicalBusy || record?.physicalUsb?.size) return { ok: false, error: 'busy' };
     if (record?.snapshotBusy || record?.biosBusy) return { ok: false, error: 'busy' };
     if (!record?.qmpClient || record.status !== 'running') return { ok: false, error: 'offline' };
     record.snapshotBusy = snapshots(record, operation, tag);

@@ -201,6 +201,7 @@ export const sakaMachineSchema = z.object({
   display: z.object({
     frontend: displayFrontendSchema,
     gpu: z.string(),
+    renderer: z.enum(['default', 'opengl', 'auto']).optional(),
     sanaka: z
       .object({
         backend: displayBackendHintSchema.default('vnc'),

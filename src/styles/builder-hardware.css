@@ -1,0 +1,66 @@
+.hardware-grid .form-row-align > *, .hardware-grid .material-select, .uefi-settings { min-width: 0; }
+.hardware-grid .material-select__anchor { gap: 10px; }
+.hardware-grid .material-select__anchor > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hardware-icon { flex: none; vertical-align: middle; }
+.hardware-grid .hardware-icon { color: color-mix(in srgb, var(--primary) 64%, var(--text)); }
+.hardware-input { display: flex; align-items: center; position: relative; }
+.hardware-input > svg { position: absolute; left: 13px; pointer-events: none; }
+.hardware-grid .hardware-input input { width: 100%; min-width: 0; padding-left: 40px; }
+.hardware-grid .gpu-hint button .hardware-icon { margin-right: 5px; }
+.firmware-config {
+  margin-top: 16px; padding: 16px;
+  background: var(--panel-muted); border-radius: 16px;
+  border: 1px solid var(--line); container-type: inline-size;
+}
+.firmware-switch {
+  position: relative; isolation: isolate; display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px; border-radius: 15px; background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+.firmware-switch::before {
+  content: ''; position: absolute; inset: 4px auto 4px 4px; width: calc(50% - 4px);
+  z-index: -1; border-radius: 11px; background: var(--surface-container-lowest);
+  box-shadow: 0 1px 5px #0000000c, inset 0 0 0 1px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.firmware-switch[data-custom=true]::before { transform: translateX(100%); }
+.firmware-switch button {
+  display: flex; justify-content: center; align-items: center; gap: 7px;
+  border-radius: 11px; background: transparent; padding: 6px; min-height: 38px;
+  border: 0; font: inherit; font-weight: 550; font-size: .86rem; color: var(--muted); cursor: pointer;
+}
+.firmware-switch button[aria-pressed=true] { color: var(--primary-text, var(--text)); }
+.firmware-switch button:focus-visible { outline: 2px solid var(--primary); }
+.firmware-hint { margin: 0; font-size: .85rem; line-height: 1.55; }
+.firmware-files { padding-top: 16px; }
+.firmware-files .path-picker-card { min-width: 0; }
+@container (max-width: 490px) {
+  .firmware-config .form-row-align { grid-template-columns: minmax(0,1fr); gap: 8px; }
+}
+@container (max-width: 268px) {
+  .firmware-switch button { flex-direction: column; gap: 4px; font-size: .75rem; padding: 7px 2px; }
+}
+@container (max-width: 310px) {
+  .firmware-files .path-picker-card { flex-wrap: wrap; }
+  .firmware-files .path-picker-card__actions { width: 100%; }
+  .firmware-files .path-picker-card__button { flex: 1; }
+}
+html[data-reduced-motion=true] :is(.firmware-switch button svg, .firmware-hint) { animation: none !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .uefi-settings .ios-toggle__thumb, .firmware-switch::before { transition: transform .4s cubic-bezier(.2,.84,.22,1.08); }
+  .firmware-switch button { transition: color .23s ease; }
+  .hardware-grid .hardware-icon { transition: transform .28s, color .28s; }
+  .hardware-grid :is(.material-select__anchor--open,.hardware-input:focus-within) .hardware-icon {
+    color: var(--text); transform: scale(1.09);
+  }
+  .firmware-switch button[aria-pressed=true] svg { animation: firmware-select .4s cubic-bezier(.2,.8,.3,1.1); }
+  .firmware-hint { animation: firmware-hint-in .32s ease-out; }
+}
+@keyframes firmware-select {
+  from { transform: scale(.78) rotate(-12deg); }
+  65% { transform: scale(1.13) rotate(3deg); }
+  to { transform: none; }
+}
+@keyframes firmware-hint-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}

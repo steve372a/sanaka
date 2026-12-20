@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('sanakaLink', {
   call: request => ipcRenderer.invoke('sanaka:link',request),
   paths: files=>files.map(f=>webUtils.getPathForFile(f)).filter(Boolean),
   windows:process.platform==='win32',
+  onUsbChange:cb=>on('usb:changed',cb),
   caption:action=>ipcRenderer.send('window:caption',action),
   onMaximized:cb=>{
     const unsubscribe = on('window:maximized',cb);

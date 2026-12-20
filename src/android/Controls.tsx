@@ -1,4 +1,5 @@
 import { SharePanel } from '../components/SharePanel';
+import { UsbPanel } from '../components/usb/UsbPanel';
 import { BootHelp } from '../components/BootHelp';
 import { BiosChoices, BiosConfirm, type FirmwareKey } from '../components/BiosMenu';
 import { link, Sheet } from '../components/LinkSheet';
@@ -116,6 +117,7 @@ type RemoteConsole = {
 export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
   const t = useT();
   const [sharing,setSharing]=useState(false);
+  const [usbOpen,setUsbOpen]=useState(false);
   const [performanceOpen,setPerformanceOpen]=useState(false);
   const [snapshots, setSnapshots] = useState(false);
   const {draft, transition} = useAppStore();
@@ -205,13 +207,13 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
       const overlay=r?[r.left-x,r.top-y,r.right-x,r.bottom-y]:undefined;
       if (!width || !height) return;
       void native('viewport', { overlay, id, remote:isRemote, inputMode, cursorStyle, edgeToEdgeGuest, x, y, w:width, h:height, screen:innerWidth, mode, keepAwake:defaults.keepAwake,
-        hidden:!isRemote && transition.active, menu:!!menu || !!biosTarget || sharing || snapshots || performanceOpen || bootDialog }).catch(()=>setMessage('无法显示控制台'));
+        hidden:!isRemote && transition.active, menu:!!menu || !!biosTarget || sharing || usbOpen || snapshots || performanceOpen || bootDialog }).catch(()=>setMessage('无法显示控制台'));
     };
     const observer = new ResizeObserver(place);
     if(handle.current)observer.observe(handle.current);
     observer.observe(node); window.addEventListener('resize', place); place();
     return () => { observer.disconnect(); window.removeEventListener('resize',place); };
-  }, [menu, biosTarget, sharing, snapshots, performanceOpen, bootDialog, failure, transition.active, id, defaults, tools, wide, ime, inputMode, isRemote, cursorStyle, edgeToEdgeGuest, mode]);
+  }, [menu, biosTarget, sharing, usbOpen, snapshots, performanceOpen, bootDialog, failure, transition.active, id, defaults, tools, wide, ime, inputMode, isRemote, cursorStyle, edgeToEdgeGuest, mode]);
   useEffect(() => {
     document.documentElement.classList.add('android-view');
     if(isRemote)document.documentElement.classList.add('android-remote');
@@ -254,6 +256,7 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
   return <div className="page page--console android-console" data-folded={folded} data-wide={wide} data-tools={tools}>
     <BiosConfirm target={biosTarget} close={()=>setBiosTarget(null)} restart={key=>remote?link('bios',{id,key}):native('bootMenu',{id,key})}/>
     {sharing && id && <SharePanel remote={isRemote} id={id} close={()=>setSharing(false)}/>}
+    {!remote && id && <UsbPanel key={id} id={id} title={draft?.machine.title||id} open={usbOpen} setOpen={setUsbOpen}/>}
     {performanceOpen && !remote && id && <Sheet close={()=>setPerformanceOpen(false)}>
       <CoreAllocation id={id} close={()=>setPerformanceOpen(false)} />
     </Sheet>}
@@ -296,6 +299,7 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
           <div className="android-menu-info"><InfoCircleIcon /><span>{display} · {zoom || names[mode]}</span></div>
           <button className="console-dropdown__item" role="menuitem" aria-haspopup="menu" onClick={()=>show('视图设置')}>视图设置<span aria-hidden="true">›</span></button>
           {!remote && id && item('虚拟机性能设置',()=>{show('');setPerformanceOpen(true);})}
+          {!remote && id && item('USB 设备',()=>{show('');setUsbOpen(true);})}
           <div className="android-input-label">输入模式</div>
           {([['touch','指绘模式',PenDrawIcon],['mouse','鼠标模式',MouseIcon]] as const).map(([value,label,Icon]) =>
             <button key={value} className="console-dropdown__item android-input" role="menuitemradio" aria-checked={value===inputMode}

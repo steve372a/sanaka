@@ -13,6 +13,7 @@ it('uses actual IDs, prevents empty masks and waits for confirmation',async()=>{
     .mockResolvedValueOnce(JSON.stringify({...sample,manual:[1,9]}));
   render(<CoreAllocation id="machine-3" close={close}/>);
   const boxes=await screen.findAllByRole('checkbox');
+  expect(screen.queryByText('打开应用信息')).toBeNull();
   expect(boxes).toHaveLength(3);
   for(const box of boxes) fireEvent.click(box);
   expect(screen.getByText('应用')).toBeDisabled();
@@ -24,6 +25,16 @@ it('uses actual IDs, prevents empty masks and waits for confirmation',async()=>{
   expect(native).toHaveBeenLastCalledWith('coreAllocation',{id:'machine-3',manual:'1,9'});
   fireEvent.click(screen.getByText('应用'));
   await waitFor(()=>expect(close).toHaveBeenCalledOnce());
+});
+
+it('opens Android app info only on request and explains how to get there if blocked',async()=>{
+  vi.mocked(native).mockResolvedValueOnce(JSON.stringify(sample)).mockRejectedValueOnce(new Error('blocked'));
+  render(<CoreAllocation/>);
+  await screen.findByText('省电');
+  expect(native).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText('打开应用信息'));
+  expect(native).toHaveBeenLastCalledWith('batterySettings');
+  expect(await screen.findByRole('alert')).toHaveTextContent('查看电池设置');
 });
 
 it('previews the range returned by the phone after selecting a profile',async()=>{

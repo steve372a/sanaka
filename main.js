@@ -108,6 +108,7 @@ function emitToRenderer(channel, payload) {
 
 const fileTransfers=require('./runtime/FileTransfer');
 const sharedDirectory = require('./runtime/SharedDirectory');
+const physicalUsb = require('./runtime/PhysicalUsb').manager();
 function emitRuntimeEvent(payload) {
   if(['machine-error','machine-stopped'].includes(payload.type)){
     sharedDirectory.stop(payload.machineId,true).catch(error=>dialog.showErrorBox('Sanaka 文件共享',error.message));
@@ -746,6 +747,16 @@ function createWindow() {
   if (process.platform === 'win32') {
     const win = mainWindow;
     win.setMenuBarVisibility(false);
+    let usbTimer;
+    win.hookWindowMessage(0x0219, () => { // WM_DEVICECHANGE, including driver rebinding
+      clearTimeout(usbTimer);
+      usbTimer = setTimeout(() => {
+        if (!win.isDestroyed()) win.webContents.send('usb:changed');
+        for (const record of runtimeManager?.registry.values() || []) {
+          if (record.physicalUsb?.size) physicalUsb.request(runtimeManager,{id:record.machineId,op:'list'}).catch(()=>{});
+        }
+      }, 550);
+    });
     const sendWindowState = () => win.webContents.send('window:maximized', win.isMaximized());
     win.on('maximize', sendWindowState);
     win.on('unmaximize', sendWindowState);
@@ -1727,6 +1738,7 @@ app.whenReady().then(() => {
   ipcMain.handle('sanaka:link',async (event,q)=>{
     if(event.sender!==mainWindow?.webContents || event.senderFrame!==event.sender.mainFrame)throw Error('无权限');
     if(q.action.startsWith('files'))return fileTransfers.request(q,app,getRuntimeManager());
+    if(q.action==='physicalUsb' && process.platform==='win32')return physicalUsb.request(getRuntimeManager(),q);
     if(q.action.startsWith('share'))return sharedDirectory.folder(q,app,dialog,mainWindow,getRuntimeManager());
     return remote.request(q);
   });

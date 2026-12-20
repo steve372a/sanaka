@@ -146,6 +146,30 @@ function mapBootOrder(bootOrder) {
   return null;
 }
 
+// A launch-only fw_cfg record shared with firmware/info.h. Use the original
+// display names, before Windows path proxies or Android private media IDs.
+// Fixed-width hex keeps commas, spaces and non-ASCII text out of QEMU options.
+function biosInfo(machine, accelerator, renderer) {
+  const basename = value => String(value || '').split(/[\\/]/).pop();
+  const disks = machine.disks || [];
+  const primary = disks.find(d => d.boot) || disks[0];
+  const fields = [machine.title, basename(primary?.path),
+    basename(machine.media?.iso), basename(machine.media?.floppy),
+    basename(disks.find(d => d !== primary)?.path),
+    machine.system.cpu_cores || 2, `${machine.system.memory_mib || 2048} MiB`,
+    String(accelerator || machine.system.accelerator).toUpperCase()];
+  const encode = value => {
+    let chars = Array.from(String(value || ''));
+    if (chars.length > 40) chars = [...chars.slice(0, 26), '.', '.', '.', ...chars.slice(-11)];
+    return chars.map(c => {
+      const code = c.codePointAt(0);
+      return (code > 65535 || code < 32 ? 63 : code).toString(16).padStart(4, '0');
+    }).join('');
+  };
+  const backend = machine.display.gpu !== 'vmvga' ? 'S' : renderer === 'opengl' ? 'G' : renderer === 'vulkan' ? 'V' : 'D';
+  return `name=opt/sanaka/info,string=1${backend}:` + fields.map(encode).join(':');
+}
+
 function normalizeQemuFilePath(filePath, hostPlatform) {
   const value = String(filePath || '');
   if (!value) {
@@ -466,7 +490,7 @@ class QemuCommandBuilder {
         guestArch,
         runtimePaths.runtimeDir,
         machine.advanced?.firmware,
-        sanaka && host.platform === 'linux' ? `${host.biosDir}/edk2` : undefined
+        sanaka ? host.bundledEdk2 || (host.platform === 'linux' ? `${host.biosDir}/edk2` : undefined) : undefined
       );
       args.push('-drive', `if=pflash,format=raw,readonly=on,file=${normalizeQemuFilePath(firmware.codePath, host.platform)}`);
       if (firmware.varsPath) {
@@ -572,6 +596,14 @@ class QemuCommandBuilder {
       args.push('-usb');
     }
 
+    if ((android || host.platform==='win32') && !passthroughArgs.some(a=>/xhci|ehci/.test(a))) {
+      if (['x86_64','i386'].includes(guestArch) && isX86MachineType(machineType)) {
+        args.push('-device',machine.template?.key==='win11'?'qemu-xhci,id=snxhci':'usb-ehci,id=snehci');
+      } else if (['arm','aarch64','riscv64','ppc64'].includes(guestArch) && !args.includes('qemu-xhci,id=xhci') && /^(virt|pseries)(-|$)/.test(machineType)) {
+        args.push('-device','qemu-xhci,id=snxhci');
+      }
+    }
+
     if (android) {
       const audio = mapAudioDevice(machine, 'none', 'android');
       if (audio.length) {
@@ -602,6 +634,7 @@ class QemuCommandBuilder {
 }
 
 module.exports = {
+  biosInfo,
   VMVGA_DEVICE,
   QemuCommandBuilder,
   chooseAccelerator,

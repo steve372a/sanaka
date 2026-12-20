@@ -18,6 +18,8 @@ if ! grep -q 'VMware SVGA 3D could not initialize' qemu-src/hw/display/vmware_vg
 fi
 python "$repo/scripts/prepare-vnc.py" "$PWD/qemu-src"
 python "$repo/scripts/prepare-performance.py" "$PWD/qemu-src"
+python "$repo/scripts/prepare-sanakagl.py" "$PWD/qemu-src" windows
+python "$repo/sanakagl/build.py" windows "$PWD/sanakagl" "$out"
 cd perf
 if [[ ! -f build.ninja ]]; then
     ../qemu-src/configure --target-list=x86_64-softmmu --enable-tcg --enable-vnc \

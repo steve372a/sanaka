@@ -5,6 +5,7 @@ Keep the shared source checkout and qemu-img untouched.
 """
 from pathlib import Path
 import os, re, subprocess
+import hashlib, urllib.request, zipfile, shutil
 
 here = Path(__file__).resolve().parent
 arm = Path(os.environ.get('SANAKA_BUILD_DIR',here.parents[1]/'release'))/'android3d'
@@ -71,6 +72,29 @@ rules=['rule cc',' command = clang --target=aarch64-linux-android30 $args -c $in
        'rule link',' command = clang --target=aarch64-linux-android30 @$out.rsp',
        ' rspfile = $out.rsp',' rspfile_content = -o $out $in $args']
 arches=('i386','x86_64','arm','aarch64','ppc','ppc64','riscv64')
+# Android only grants access to individual UsbManager descriptors. Never scan usbfs.
+usb=arm/'libusb-1.0.29'
+if not usb.exists():
+    data=urllib.request.urlopen('https://codeload.github.com/libusb/libusb/zip/refs/tags/v1.0.29',timeout=120).read()
+    if hashlib.sha256(data).hexdigest()!='f3d18a4f0c617bd3da0b9a4f70db0397744e0c15c05b709b4de40bef5d57d4b2':
+        raise ValueError('Unexpected libusb source')
+    import io
+    with zipfile.ZipFile(io.BytesIO(data)) as archive: archive.extractall(arm)
+shutil.copyfile(usb/'COPYING',arm/'libusb-LICENSE')
+stage('host.c',arm/'qemu/hw/usb/host-libusb.c',[
+    ('rc = libusb_init(&ctx);','struct libusb_init_option option = { .option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY };\n    rc = libusb_init_context(&ctx, &option, 1);'),
+    ('close(s->hostfd);','qemu_close(s->hostfd);'),
+    ('error_setg(errp, "failed to open host usb device %s", s->hostdevice);',
+     'qemu_close(fd);\n            s->hostfd = -1;\n            error_setg(errp, "failed to open host usb device %s", s->hostdevice);')])
+usb_objects=['sanaka-mobile/host.o']
+usb_args=base['libsystem.a.p/hw_usb_dev-storage.c.o'][1].split(' = ',1)[1]
+rules.extend(['build sanaka-mobile/host.o: cc sanaka-mobile/host.c',
+              f' args = {usb_args} -I../libusb-1.0.29/libusb -iquote ../qemu/hw/usb'])
+for unit in 'core descriptor hotplug io sync strerror os/linux_usbfs os/events_posix os/threads_posix os/linux_netlink'.split():
+    target='sanaka-mobile/usb-'+Path(unit).name+'.o'
+    usb_objects.append(target)
+    rules.extend([f'build {target}: cc ../libusb-1.0.29/libusb/{unit}.c',
+                  ' args = -O2 -fPIC -pthread -I../libusb-1.0.29/android -I../libusb-1.0.29/libusb -I../libusb-1.0.29/libusb/os'])
 compiled={}
 for arch in arches:
     pgo=arch in ('i386','x86_64')
@@ -81,6 +105,7 @@ for arch in arches:
     else:
         line,link=base['qemu-system-'+arch]
     objects=line.split(': ',1)[1].split(' |')[0].split()[1:]
+    objects.extend(usb_objects)
     edits={'qemu-system-'+arch+'.p/system_main.c.o':('main.c','../qemu/system'),
            'libqemuaudio.a.p/audio_wavaudio.c.o':('wav.c','../qemu/audio')}
     if pgo: edits['../tcg/arm64/libsystem.a.p_accel_tcg_tcg-accel-ops.c.o']=('tcg.c','../tcg/arm64/arm-src/accel/tcg')

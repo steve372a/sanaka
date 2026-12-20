@@ -88,6 +88,8 @@ async function embedWindowsQemu(context) {
   }
 
   const entries = await fsp.readdir(qemuBinDir, { withFileTypes: true });
+  await fsp.copyFile(path.join(qemuBinDir,'sanaka-usb.exe'), path.join(targetQemuDir,'sanaka-usb.exe'));
+  await fsp.copyFile(path.resolve(__dirname,'../node_modules/three/LICENSE'),path.join(resourcesDir,'three-LICENSE'));
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const lowerName = entry.name.toLowerCase();

@@ -64,7 +64,7 @@ final class WebShell {
         if("GET".equals(request.getMethod())&&"https".equals(uri.getScheme())&&"sanaka.invalid".equals(uri.getAuthority())
             &&path!=null&&("/android.html".equals(path)||path.matches("/assets/[a-zA-Z0-9_.-]+"))&&!path.contains("..")){
             String type=path.endsWith(".html")?"text/html":path.endsWith(".js")?"application/javascript":
-                path.endsWith(".css")?"text/css":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".ttf")?"font/ttf":"image/png";
+                path.endsWith(".css")?"text/css":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".ttf")?"font/ttf":path.endsWith(".webp")?"image/webp":"image/png";
             try{return new WebResourceResponse(type,type.startsWith("image/")||type.equals("font/ttf")?null:"UTF-8",
                 activity.getAssets().open("web"+path));}catch(IOException ignored){}
         }

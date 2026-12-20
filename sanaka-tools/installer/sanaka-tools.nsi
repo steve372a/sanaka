@@ -42,8 +42,10 @@ XPStyle on
 
 LangString Welcome ${LANG_SIMPCHINESE} "安装剪贴板、双向拖放与 Sanaka Doctor。自动检测 VMware 显卡和 VirtIO 网卡并安装匹配的驱动。Windows 7 会尝试开启 Aero。可在小鱼菜单关闭每次开机的驱动检查。驱动沿用原有许可。"
 LangString Welcome ${LANG_ENGLISH} "Install clipboard support, file transfer and Sanaka Doctor. Install matching VMware graphics and VirtIO network drivers. Windows 7 will also try to enable Aero. You can turn off driver checks in the tray menu. Drivers retain their licenses."
-LangString Clipboard ${LANG_SIMPCHINESE} "已安装增强功能。在 Sanaka 中接入共享 U 盘后，请从我的电脑打开 SANAKA。"
-LangString Clipboard ${LANG_ENGLISH} "Sanaka Tools installed. Connect the shared USB drive in Sanaka and open SANAKA in Explorer."
+LangString Clipboard ${LANG_SIMPCHINESE} "已安装双向拖拽、剪贴板和共享盘。右键任务栏小鱼查看双向拖拽连接状态。拖拽需要用户网络，无需开启共享盘。"
+LangString Clipboard ${LANG_ENGLISH} "Two-way drag and drop, clipboard and folder sharing are installed. Check the tray icon for drag and drop status. Drag and drop requires user networking and works without a shared drive."
+LangString DragLink ${LANG_SIMPCHINESE} "双向拖拽"
+LangString DragLink ${LANG_ENGLISH} "Two-way drag and drop"
 LangString Working ${LANG_SIMPCHINESE} "正在检查显卡与网卡驱动，屏幕可能闪烁…"
 LangString Working ${LANG_ENGLISH} "Checking graphics and network drivers. The screen may flicker..."
 LangString Ready ${LANG_SIMPCHINESE} "VMware 显卡驱动已就绪。"
@@ -104,6 +106,7 @@ Section "Install"
     Delete "$INSTDIR\sanaka_files.exe.config"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SanakaTools" '"$INSTDIR\SanakaTools.exe"'
     CreateShortCut "$SMPROGRAMS\Sanaka Tools\Sanaka Tools.lnk" "$INSTDIR\SanakaTools.exe" "--status"
+    CreateShortCut "$SMPROGRAMS\Sanaka Tools\$(DragLink).lnk" "$INSTDIR\SanakaTools.exe" "--drag"
   ${If} ${AtLeastWin2000}
     DetailPrint "$(Working)"
     ${If} ${RunningX64}

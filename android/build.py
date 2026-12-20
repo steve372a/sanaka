@@ -94,7 +94,8 @@ def prepare_runtime():
 def build():
     arm = build_dir / 'android3d'
     cores = [arm / ('lib' + name + '.so') for name in sorted(systems)]
-    extra = [] if emulator else [arm / 'dx/libdxvk_d3d9.so', arm / 'dx/libsanaka-gpu-check.so']
+    extra = [] if emulator else [arm / 'dx/libdxvk_d3d9.so', arm / 'dx/libsanaka-gpu-check.so',
+                                 arm / 'gl/libsanakagl.so', arm / 'gl/libsanaka-renderer-probe.so']
     for d in (out / 'res/drawable-xxxhdpi', assets / 'bios', native, cache):
         d.mkdir(exist_ok=True, parents=True)
     prepare_runtime()
@@ -105,6 +106,7 @@ def build():
     run(clang,'--target='+abi+'-linux-android28','-O2','-pie','-fPIE','-Wl,-z,max-page-size=16384',
         src/'document-launch.c','-o',native/'libsanaka-document.so')
     shutil.copytree(repo / 'firmware/disk-arm64', assets / 'disk', dirs_exist_ok=True)
+    shutil.copytree(repo / 'firmware/edk2', assets / 'bios', dirs_exist_ok=True)
     shutil.copy(repo / 'firmware' / 'COPYING.SourceHanSans', assets / 'SourceHanSans.txt')
     for lang in ('chn', 'eng'):
         shutil.copy(repo / 'firmware' / f'bios-sanaka-{lang}.bin', assets / 'bios')
@@ -114,11 +116,15 @@ def build():
         shutil.copyfile(repo / 'firmware' / name, assets / ('SeaBIOS-' + name))
     if not emulator and '--reuse-native' not in sys.argv:
         subprocess.run([sys.executable, src / 'vmvga/build.py'], cwd=repo, check=True)
+        subprocess.run([sys.executable, repo/'sanakagl/build.py','android',arm,arm/'gl'],check=True,
+                       env=dict(os.environ, PATH=str(clang.parent)+os.pathsep+os.environ['PATH']))
     go = build_dir / 'go/bin' / ('go.exe' if os.name == 'nt' else 'go')
     subprocess.run([str(go) if go.exists() else 'go', 'build', '-trimpath', '-ldflags=-s -w -R 65536',
                     '-o', str(native / 'libsanaka-folder.so'), '.'], cwd=repo/'folder', check=True,
                    env=dict(os.environ, GOOS='android' if not emulator else 'linux', GOARCH='amd64' if emulator else 'arm64', CGO_ENABLED='0'))
     (assets / 'NET-LICENSE').unlink(missing_ok=True)
+    if not emulator: shutil.copyfile(arm/'libusb-LICENSE', assets/'libusb-LICENSE')
+    shutil.copyfile(repo/'node_modules/three/LICENSE',assets/'three-LICENSE')
     for license in ('GO-LICENSE', 'USB-LICENSE'):
         shutil.copyfile(repo / 'folder' / license, assets / license)
     if not emulator:
@@ -199,6 +205,7 @@ def build():
             apk.write(lib, 'lib/arm64-v8a/' + lib.name)
         if not emulator:
             apk.write(arm / 'dx/LICENSE', 'assets/licenses/DXVK-Native.txt')
+            apk.write(arm / 'gl/licenses/MojoShader.txt', 'assets/licenses/MojoShader.txt')
             apk.write(arm / 'qemu/COPYING', 'assets/licenses/QEMU.txt')
             apk.write(arm.parent / 'aero-build/vmvga/license.md', 'assets/licenses/VMVGA.md')
             apk.writestr('assets/licenses/VMVGA-MIT.txt', (arm / 'qemu/hw/display/vmware_vga_dxvk.c').read_text('utf8').split('*/')[0] + '*/')

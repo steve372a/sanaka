@@ -88,7 +88,34 @@ def icon(index):
         box(5,9,54,37,6);line((32,46),(32,55));line((17,55),(47,55));line((15,36),(24,25),(32,32),(47,18))
     elif index==16:
         line((32,4),(56,17),(56,46),(32,60),(8,46),(8,17),(32,4));line((8,17),(32,31),(56,17));line((32,31),(32,60))
+    elif index==17:
+        oval(32,32,26,26);line((32,28),(32,46));d.ellipse((120,66,136,82),fill=255)
+    elif index==18:  # Display
+        box(5,9,54,37,6);line((32,46),(32,55));line((19,55),(45,55))
+    elif index==19:  # Memory module
+        box(3,15,58,30,4)
+        for x in (11,27,43):box(x,22,10,15,1)
+        for x in (9,16,23,38,45,52):line((x,46),(x,51))
+    elif index==20:  # Speedometer
+        d.arc((20,28,236,244),145,395,255,13);line((10,50),(54,50));line((31,38),(46,22));oval(30,39,4,4)
+        for x,y in ((13,27),(21,18),(32,14)):line((x,y),(x+1,y+4))
+    elif index==21:  # Firmware
+        box(5,10,54,44,6);line((5,22),(59,22));line((12,16),(16,16));line((20,16),(24,16))
+        line((16,30),(24,37),(16,44));line((30,44),(45,44))
     return image.resize((64,64),Image.Resampling.LANCZOS)
+
+
+def info_glyphs(fontpath):
+    # 16 px Source Han Sans like the labels, with two 4-bit alpha samples per byte.
+    font = ImageFont.truetype(str(fontpath), 16)
+    data = bytearray()
+    for start,stop in ((0x4e00,0xa000),(0x3000,0x3040),(0xff00,0xff60)):
+        for code in range(start,stop):
+            glyph = Image.new('L', (16, 18))
+            ImageDraw.Draw(glyph).text((8, 15), chr(code), font=font, anchor='ms', fill=255)
+            px = glyph.tobytes()
+            data.extend(((a+8)//17)*16 + (b+8)//17 for a,b in zip(px[::2],px[1::2]))
+    return bytes(data)
 
 
 def artwork(fontpath, lang):
@@ -118,6 +145,19 @@ def artwork(fontpath, lang):
     images.append(Image.new('L',(1,1)))  # Slot 130 remains the console catalog pointer.
     for i,size in enumerate([31,21,21,16,16,16,16,16,16,16,16,11,11],131):label(rows[f'menu.{i}'][1],size)
     images.append(logo.resize((92,92),Image.Resampling.LANCZOS))
+    assert len(images)==145
+    for i,size in enumerate([20,29]+[16]*13+[20],145):label(rows[f'menu.{i}'][1],size)
+    images.append(icon(17).resize((34,34),Image.Resampling.LANCZOS))
+    for i in (18,2,14,19,16,20,21):
+        images.append(icon(i).resize((23,23),Image.Resampling.LANCZOS))
+    assert len(images)==169
+    font=ImageFont.truetype(str(fontpath),16)
+    for code in range(32,127):
+        w=max(4,round(font.getlength(chr(code))))
+        glyph=Image.new('L',(w+2,20))
+        ImageDraw.Draw(glyph).text((1,16),chr(code),anchor='ls',font=font,fill=255)
+        images.append(glyph)
+    label(rows['menu.89'][1],16)
     buf=bytearray(len(images)*8)
     for i,im in enumerate(images):
         struct.pack_into('<IHH',buf,i*8,len(buf),*im.size)

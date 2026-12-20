@@ -17,13 +17,16 @@ typedef struct { u32 offset; unsigned short w,h; } Sprite;
 #define W 640
 #define H 480
 #define ICON 46
-enum { ENTER=1, EXPAND, PAGE, BOOT, LEAVE, ROLL, RESULTS, PANEL, SELECT };
+enum { ENTER=1, EXPAND, PAGE, BOOT, LEAVE, ROLL, RESULTS, PANEL, SELECT, DETAILS };
+typedef struct { unsigned short value[8][41]; int renderer; } VMInfo;
 typedef struct {
     Menu *m;
     int x,y,hit,focus,mouse,open,previous,row,choice[3],page,dir,selected;
     int action,progress,top,bottom,left,right,brightness;
     int field,old[6],dirty,results,stage,phase,slide;
     int rate[5],score[4],total;
+    VMInfo *info;
+    int details;
 } View;
 
 static int min(int a,int b) { return a<b?a:b; }
@@ -125,23 +128,30 @@ static void startup(View *v,int dy,int misc) {
         }
         y+=63+h;
     }
+    if(!misc) {
+        int hot=inside(v,1,50,y,540,54);
+        box(v,50,y,540,54,15,hot?0x42a0e6:0x3093de);
+        stamp(v,161,68,y+12,30,30,WHITE);
+        text(v,145,112+width(145)/2,y+27,WHITE);
+        icon(v,10,557,y+27,21,WHITE);
+    }
 }
 #include "tools.h"
+#include "info.h"
 static void settings_page(View *v,int page,int dy){
     if(page==1)tools(v,dy);else startup(v,dy,page==2);
 }
-static void setup_view(View *v,int dy) {
-    header(v,1,dy);
-    if(v->results){score_view(v);return;}
+static void settings_body(View *v,int dy) {
     int p=v->action==PAGE?v->progress:256;
-    v->left=46;v->right=594;
+    int offset=v->slide;
+    v->left=max(0,46+offset);v->right=594+offset;
     if(v->action==PAGE) {
         v->slide=-v->dir*560*p/256;
         settings_page(v,v->page-v->dir,dy);
     }
-    v->slide=v->dir*560*(256-p)/256;
+    v->slide=offset+v->dir*560*(256-p)/256;
     settings_page(v,v->page,dy);
-    v->slide=0;v->left=0;v->right=W;
+    v->slide=offset;v->left=0;v->right=W;
     for(int i=0;i<2;i++) {
         int x=i?616:24,enabled=i?v->page<2:v->page>0;
         if(enabled && inside(v,5+i,x-23,210,46,76))box(v,x-20,228,40,40,20,0x359be4);
@@ -156,6 +166,15 @@ static void setup_view(View *v,int dy) {
     box(v,406,408,184,44,22,hot?0xc6ebff:WHITE);
     text(v,v->m->linked?17:21,498,430,NAVY);
     text(v,(v->dirty || v->page==1)?95:v->m->linked?24:25,320,466,PALE);
+}
+static void setup_view(View *v,int dy) {
+    header(v,1,dy);
+    if(v->results){score_view(v);return;}
+    int p=v->action==DETAILS?v->progress:256;
+    int shift=W*(v->details?p:256-p)/256;
+    if(shift<W){v->slide=-shift;settings_body(v,dy);}
+    if(shift>0){v->slide=W-shift;info_view(v);}
+    v->slide=0;
 }
 static int pages(Menu *m) {return max(1,(m->count+4)/5);}
 static void card(View *v,int idx,int cx,int cy,int size,int hot) {
@@ -260,9 +279,11 @@ static void send_byte(u8 b) {
 }
 #include "bench.h"
 __attribute__((section(".start"))) int menu(Menu *m) {
-    View s={.m=m,.x=320,.y=350,.mouse=1,.focus=m->setup?0:10,.open=-1,.previous=-1,
+    VMInfo info;
+    View s={.m=m,.info=&info,.x=320,.y=350,.mouse=1,.focus=m->setup?0:10,.open=-1,.previous=-1,
         .bottom=H,.right=W,.choice={m->order,m->hold==2?0:m->hold==8?2:1,min(2,max(0,m->speed))}};
     View *v=&s;
+    if(m->setup)read_info(&info);
     if(m->linked)send_byte(m->setup?'#':'%');
     if(m->clock[0]<1970 || m->clock[0]>9999 || !m->clock[1]) {
         m->clock[0]=2000;m->clock[1]=m->clock[2]=1;
@@ -293,6 +314,12 @@ __attribute__((section(".start"))) int menu(Menu *m) {
         }
         if(k==0x1c || k==0x39)hit=v->focus;
         if(m->setup) {
+            if(v->details && k!=0x44) {
+                if(k==1 || k==0x4b || hit==31) {
+                    v->details=0;v->focus=v->row=1;animate(v,DETAILS);
+                }
+                continue;
+            }
             if(v->results) {
                 if(k==1 || hit==31){v->results=0;v->focus=v->row=1;animate(v,PANEL);}
                 else if(hit==30 || k==0x1c)benchmark(v);
@@ -321,14 +348,17 @@ __attribute__((section(".start"))) int menu(Menu *m) {
             if(k==0x44)hit=3;
             if(k==0x48 || k==0x50 || k==15) {
                 do {v->row=(v->row+(k==0x48?4:1))%5;}
-                while(v->row<3 && (v->page==0?v->row!=0:v->page==1?v->row==2:v->row==0));
+                while(v->row<3 && (v->page!=2?v->row==2:v->row==0));
                 v->focus=v->row;
             }
             if(v->page!=1 && (k==0x4b || k==0x4d) && v->open>=0) {
                 int n=v->open?3:4;
                 hit=10+(v->choice[v->open]+(k==0x4b?n-1:1))%n;
             }
-            if(hit>=0 && hit<3) {
+            if(v->page==0 && hit==1) {
+                if(v->open>=0){v->previous=v->open;v->open=-1;animate(v,EXPAND);}
+                v->details=1;v->focus=31;animate(v,DETAILS);
+            } else if(hit>=0 && hit<3) {
                 v->previous=v->open;v->open=v->open==hit?-1:hit;v->focus=v->row=hit;
                 animate(v,EXPAND);
             } else if(v->page!=1 && hit>=10 && hit<10+(v->open?3:4) && v->open>=0) {

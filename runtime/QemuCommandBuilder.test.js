@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { QemuCommandBuilder, chooseAccelerator, deriveStableMacAddress } from './QemuCommandBuilder';
+import { QemuCommandBuilder, biosInfo, chooseAccelerator, deriveStableMacAddress } from './QemuCommandBuilder';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
+
+describe('Sanaka firmware VM information', () => {
+  const machine = {
+    title: '工作机, Win7', display: { gpu: 'vmvga' }, system: { memory_mib: 3072, cpu_cores: 4 },
+    disks: [{ path: '/vm/data.img' }, { path: 'D:\\VM\\系统.qcow2', boot: true }],
+    media: { iso: 'D:/CD/安装.iso', floppy: 'a.img' }
+  };
+  it('passes only display names and resolved settings to the ROM', () => {
+    const [header, ...fields] = biosInfo(machine, 'mttcg', 'opengl').split(':');
+    expect(header).toBe('name=opt/sanaka/info,string=1G');
+    expect(fields.map(f => f.replace(/..../g, c => String.fromCharCode(parseInt(c, 16))))).toEqual([
+      machine.title, '系统.qcow2', '安装.iso', 'a.img', 'data.img', '4', '3072 MiB', 'MTTCG'
+    ]);
+    expect(biosInfo(machine, 'whpx', 'default')).toContain('string=1D:');
+    expect(biosInfo({ ...machine, display: { gpu: 'std' } }, 'tcg', 'default')).toContain('string=1S:');
+  });
+  it('caps field lengths and preserves extensions', () => {
+    const arg = biosInfo({ ...machine, disks: [{ path: '名'.repeat(70)+'.qcow2' }] }, 'tcg', 'vulkan');
+    expect(arg).toMatch(/^name=opt\/sanaka\/info,string=1V(?::(?:[0-9a-f]{4}){0,40}){8}$/);
+    expect(arg.split(':')[2]).toMatch(/002e00710063006f00770032$/);
+  });
+});
 
 describe('chooseAccelerator', () => {
   it('keeps an explicitly requested accelerator so QEMU can report the raw startup error', () => {
@@ -908,6 +930,35 @@ describe('QemuCommandBuilder machine types', () => {
           expect(fs.statSync(path.join(runtimeDir,`uefi-${arch}-vars.fd`)).size).toBe(540672);
         }
       }
+    } finally { fs.rmSync(runtimeDir,{recursive:true,force:true}); }
+  });
+
+  it.each(['i386', 'x86_64'])('uses Sanaka UEFI on Windows with external QEMU and preserves %s NVRAM', arch => {
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-uefi-'));
+    const biosDir = path.resolve('firmware');
+    const bundledEdk2 = path.join(biosDir, 'edk2');
+    const vars = path.join(runtimeDir, `uefi-${arch}-vars.fd`);
+    const build = () => new QemuCommandBuilder().build({
+      machine: {
+        id: 'uefi', title: 'UEFI',
+        system: {arch, machine_type: 'q35', accelerator: 'tcg', boot_order: 'disk', memory_mib: 512, cpu_cores: 1, sound_card: 'none', uefi: true},
+        disks: [], media: {}, network: {enabled: false}, peripherals: {},
+        display: {frontend: 'sanaka', gpu: 'std', sanaka: {backend: 'vnc'}}, advanced: {qemu_args: ''}
+      },
+      environment: {binaries: {[arch]: {found:true,path:`C:/External/qemu-system-${arch}.exe`}}, accelerators:['tcg']},
+      runtimePaths: {runtimeDir, qmp:{transport:'tcp',host:'127.0.0.1',port:47001}},
+      displayConfig: {port:5901,websocketPort:5701,displayNumber:1},
+      host: {platform:'win32',arch:'x64',biosDir,bundledEdk2,language:'zh-CN'}
+    });
+    try {
+      const {args} = build();
+      expect(args).toContain(`${biosDir.replaceAll('\\','/')}/sanaka-${arch}-chn.efi`);
+      expect(args).toContain(`if=pflash,format=raw,readonly=on,file=${bundledEdk2.replaceAll('\\','/')}/edk2-${arch}-code.fd`);
+      expect(args).toContain(`if=pflash,format=raw,file=${vars.replaceAll('\\','/')}`);
+      expect(fs.readFileSync(vars).equals(fs.readFileSync(path.join(bundledEdk2, 'edk2-i386-vars.fd')))).toBe(true);
+      fs.writeFileSync(vars, 'saved');
+      build();
+      expect(fs.readFileSync(vars, 'utf8')).toBe('saved');
     } finally { fs.rmSync(runtimeDir,{recursive:true,force:true}); }
   });
 

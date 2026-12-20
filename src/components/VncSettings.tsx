@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SakaMachine } from '../domain/schemas';
 import './vnc-settings.css';
+import { SettingsDisclosure } from './SettingsDisclosure';
 
 type Config = NonNullable<SakaMachine['network']['vnc']>;
 const paths = {
@@ -69,7 +70,7 @@ export function VncSettings({ id, value, change, blockSave }: Props) {
     change({ ...config, auth: next.protect ? 'password' : 'none', credential });
     blockSave(false);
   }
-  return <section className="vnc-access" aria-label="VNC 外部连接">
+  return <section className="vnc-access" data-enabled={enabled} aria-label="VNC 外部连接">
     <div className="vnc-access__row">
       <span className="vnc-access__mark"><Icon name="display" /></span>
       <div className="vnc-access__title"><strong>VNC 外部连接</strong>
@@ -77,28 +78,28 @@ export function VncSettings({ id, value, change, blockSave }: Props) {
       </div>
       <Switch label="VNC 外部连接" checked={enabled} toggle={enabled => void update({ enabled })} />
     </div>
-    {enabled && <div className="vnc-access__body">
+    <SettingsDisclosure open={enabled}><div className="vnc-access__body">
       <div className="vnc-access__fields">
         <div className="field"><span className="field__label">连接范围</span>
-          <div className="vnc-access__scope" role="group" aria-label="连接范围">
+          <div className="vnc-access__scope" data-lan={lan} role="group" aria-label="连接范围">
             {([false, true] as const).map(remote => <button key={String(remote)} type="button" aria-pressed={remote === lan} onClick={() => void update({ lan: remote })}>
               <Icon name={remote ? 'lan' : 'local'} />{remote ? '局域网' : '仅本机'}
             </button>)}
           </div>
         </div>
         <label className="field"><span className="field__label">TCP 端口</span>
-          <input type="text" inputMode="numeric" value={port} onChange={event => void update({ port: event.target.value })} />
+          <input type="text" disabled={!enabled} inputMode="numeric" value={port} onChange={event => void update({ port: event.target.value })} />
         </label>
       </div>
       <div className="vnc-access__row"><Icon name={protect ? 'lock' : 'open'} />
         <div className="vnc-access__title">密码保护<small>{protect ? '连接时需要密码' : '无需密码即可连接'}</small></div>
         <Switch label="密码保护" checked={protect} toggle={protect => void update({ protect })} />
       </div>
-      {protect && <label className="field"><span className="field__label">VNC 密码</span>
-        <input type="password" autoComplete="new-password" placeholder={stored ? '已设置，输入新密码可更换' : '1 至 8 位英文、数字或半角符号'} value={password} onChange={event => void update({ password: event.target.value })} />
-      </label>}
+      <SettingsDisclosure open={protect}><label className="field"><span className="field__label">VNC 密码</span>
+        <input type="password" disabled={!enabled || !protect} autoComplete="new-password" placeholder={stored ? '已设置，输入新密码可更换' : '1 至 8 位英文、数字或半角符号'} value={password} onChange={event => void update({ password: event.target.value })} />
+      </label></SettingsDisclosure>
       {error && <div role="alert">{error}</div>}
-      {lan && <div className="vnc-access__notice"><Icon name="warn" /><span>{protect ? '监听所有 IPv4 接口。VNC 画面和输入未加密，请仅在可信网络使用。' : '监听所有 IPv4 接口。任何能访问该端口的人都能直接控制虚拟机。'}</span></div>}
-    </div>}
+      <SettingsDisclosure open={lan}><div className="vnc-access__notice"><Icon name="warn" /><span>{protect ? '监听所有 IPv4 接口。VNC 画面和输入未加密，请仅在可信网络使用。' : '监听所有 IPv4 接口。任何能访问该端口的人都能直接控制虚拟机。'}</span></div></SettingsDisclosure>
+    </div></SettingsDisclosure>
   </section>;
 }

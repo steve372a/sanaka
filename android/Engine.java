@@ -46,7 +46,7 @@ final class Engine {
     static final String VMVGA="vmvga,3d=on,vgpu=9,vgamem_mb=128";
     boolean hasVmvga(){
         return new File(lib,"lib"+X86_64+".so").canExecute()
-            && new File(lib,"libdxvk_d3d9.so").isFile();
+            && (new File(lib,"libdxvk_d3d9.so").isFile() || new File(lib,"libsanakagl.so").isFile());
     }
     static boolean usesVmvga(List<String> args){
         for(int i=0;i+1<args.size();i++)if(args.get(i).equals("-device") && VMVGA.equals(args.get(i+1)))return true;
@@ -150,6 +150,8 @@ final class Engine {
         Map<String,String> env = pb.environment();
         if(cores!=null && output==log && binary.startsWith("qemu-system-"))cores.configure(env);
         env.put("LD_LIBRARY_PATH", lib + ":" + links);
+        env.remove("SANAKA_RENDERER");
+        if(openGL && binary.equals(X86_64) && usesVmvga(args)) env.put("SANAKA_RENDERER","opengl");
         if (binary.startsWith("qemu-system-") && args.contains("-bios") &&
             !args.contains("-incoming") && !args.contains("-loadvm") &&
             args.stream().anyMatch(arg -> arg.startsWith("order=c"))) {
@@ -160,7 +162,7 @@ final class Engine {
                 }
             }
         }
-        if(binary.equals(X86_64) || binary.equals("sanaka-gpu-check")){
+        if(binary.equals(X86_64) || binary.equals("sanaka-gpu-check") || binary.equals("sanaka-renderer-probe")){
             env.put("DXVK_LOG_LEVEL","warn");
             env.put("DXVK_STATE_CACHE_PATH",context.getCacheDir().toString());
         }
@@ -238,7 +240,8 @@ final class Engine {
             switch(flag){
                 case "-name":ok=true;break;
                 case "-fw_cfg":
-                    ok=arch.matches("x86_64|i386") && v.matches("name=opt/sanaka/(hold,string=[258]|speed,string=[012])");
+                    ok=arch.matches("x86_64|i386") && v.length()<=1320 &&
+                        v.matches("name=opt/sanaka/(hold,string=[258]|speed,string=[012]|info,string=1[SVG](?::(?:[0-9a-f]{4}){0,40}){8})");
                     break;
                 case "-bios":
                     ok=arch.matches("x86_64|i386") && v.matches("bios/bios-sanaka-(chn|eng)[.]bin");
@@ -264,7 +267,7 @@ final class Engine {
                 case "-accel":ok=v.matches("tcg(,thread=(multi|single))?");break;
                 case "-cpu":case "-vga":case "-boot":case "-rtc":case "-global":case "-icount":
                     ok=v.matches("[a-zA-Z0-9_.,=+:-]+(?: [a-zA-Z0-9_.,=+:-]+)*");break;
-                case "-device":ok=(v.equals(VMVGA) && arch.matches("x86_64|i386") && hasVmvga()) || v.matches("(intel-hda|hda-duplex|virtio-sound-pci|AC97|sb16|usb-tablet|usb-mouse|usb-kbd|qemu-xhci|virtio-gpu-pci|virtio-vga|ide-cd|ide-hd|scsi-hd|scsi-cd|virtio-blk-pci|mptsas1068|spapr-vscsi|virtio-scsi-pci|ich9-ahci|pcnet|e1000e?|rtl8139|virtio-net-pci|ne2k_pci|vmxnet3|floppy)(,[a-zA-Z0-9_.,=+:-]+)?");break;
+                case "-device":ok=(v.equals(VMVGA) && arch.matches("x86_64|i386") && hasVmvga()) || v.matches("(intel-hda|hda-duplex|virtio-sound-pci|AC97|sb16|usb-tablet|usb-mouse|usb-kbd|usb-ehci|qemu-xhci|virtio-gpu-pci|virtio-vga|ide-cd|ide-hd|scsi-hd|scsi-cd|virtio-blk-pci|mptsas1068|spapr-vscsi|virtio-scsi-pci|ich9-ahci|pcnet|e1000e?|rtl8139|virtio-net-pci|ne2k_pci|vmxnet3|floppy)(,[a-zA-Z0-9_.,=+:-]+)?");break;
                 case "-netdev":ok=v.matches("user,id=net0(,hostfwd=(tcp|udp):127\\.0\\.0\\.1:[0-9]+-[0-9.]*:[0-9]+)*");break;
                 case "-drive":
                     if(v.equals("if=pflash,format=raw,readonly=on,file=bios/"+codeFile(arch)) ||
@@ -294,12 +297,46 @@ final class Engine {
     CoreAllocation cores;
     private GuestAudio audio;
     void closeAudio(){if(audio!=null)audio.close();}
-    Process launch(String arch,ArrayList<String> args) throws Exception {
+    private boolean openGL;
+    private long measureRenderer(String renderer) throws InterruptedException {
+        File output=new File(home,"renderer-"+renderer+".log");
+        Process probe=null;
+        try {
+            probe=start("sanaka-renderer-probe",Collections.singletonList(renderer),output);
+            if(probe.waitFor(5,TimeUnit.SECONDS) && probe.exitValue()==0){
+                for(String line:tail(output).split("\n")){
+                    if(line.matches("SANAKA_TIME_NS [1-9][0-9]*"))return Long.parseLong(line.split(" ")[1]);
+                }
+            }
+        } catch(IOException|NumberFormatException ex){
+            android.util.Log.w("Sanaka","Renderer probe failed: "+renderer,ex);
+        } finally {
+            if(probe!=null && probe.isAlive())probe.destroyForcibly();
+        }
+        return Long.MAX_VALUE;
+    }
+    private boolean selectOpenGL() throws IOException,InterruptedException {
+        long vulkan=measureRenderer("default"),gl=measureRenderer("opengl");
+        if(vulkan==Long.MAX_VALUE && gl==Long.MAX_VALUE)
+            throw new IOException("未检测到可用的 3D 渲染器，请检查显卡驱动或手动选择渲染器。");
+        android.util.Log.i("Sanaka","3D auto: Vulkan="+vulkan+" ns, OpenGL="+gl+" ns, selected="+(gl<vulkan?"OpenGL":"Vulkan"));
+        return gl<vulkan;
+    }
+    Process launch(String arch,ArrayList<String> args,boolean requestGL,boolean auto) throws Exception {
+        openGL=requestGL && usesVmvga(args);
         String binary=systemBinary(usesVmvga(args)?"x86_64":arch);
         if(usesVmvga(args)){
             if(!arch.matches("x86_64|i386")||!hasVmvga())throw new IOException("此设备无法启用 VMware SVGA 3D，请选择标准 VGA");
         }
         prepare(arch,args);
+        if(usesVmvga(args)){
+            if(auto)openGL=selectOpenGL();
+            // Resolve Auto before the firmware reads its startup snapshot.
+            String prefix="name=opt/sanaka/info,string=1";
+            for(int i=1;i<args.size();i++)if(args.get(i-1).equals("-fw_cfg") && args.get(i).startsWith(prefix))
+                args.set(i,prefix+(openGL?"G":"V")+args.get(i).substring(prefix.length()+1));
+            if(!new File(lib,openGL?"libsanakagl.so":"libdxvk_d3d9.so").isFile())throw new IOException("缺少所选渲染器，请重新安装完整版");
+        }
         screen.delete();
         snapshots=new VmSnapshots.Session(this,args);
         if(("i386".equals(arch)||"x86_64".equals(arch))&&!args.contains("-serial")){

@@ -87,7 +87,7 @@ function resolveUefiFirmware(binaryPath, machineType, guestArch, runtimeDir, cus
       throw new Error(`UEFI requires a PC-compatible machine type. Current machine type: ${machineType}.`);
     }
 
-    // The Linux host may provide only X64 OVMF or a Secure Boot build. Keep
+    // An external QEMU may provide only X64 OVMF or a Secure Boot build. Keep
     // code and NVRAM paired with the IA32/X64 EFI launchers we ship.
     if (bundledEdk2 && !customFirmware?.code_path) {
       const code = path.join(bundledEdk2, `edk2-${guestArch}-code.fd`);

@@ -178,6 +178,53 @@ function ExistingMachineEditor({ path }: { path: string }) {
 }
 
 describe('MachineBuilderPage', () => {
+  it('keeps legacy boot until UEFI is enabled and only shows file pickers for custom firmware', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<AppStoreProvider><MemoryRouter initialEntries={['/machines/new?template=win7']}>
+      <MachineBuilderPage />
+    </MemoryRouter></AppStoreProvider>);
+    const uefi = await screen.findByRole('checkbox', { name: 'UEFI' });
+    expect(container.querySelectorAll('.hardware-grid .hardware-icon')).toHaveLength(8);
+    expect(uefi).not.toBeChecked();
+    expect(screen.queryByRole('group', { name: '固件来源' })).toBeNull();
+    await user.click(uefi);
+    const bundled = screen.getByRole('button', { name: 'Sanaka UEFI' });
+    expect(bundled).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: '自定义' }));
+    const files = container.querySelector('.firmware-files')!;
+    expect(files.closest('[aria-hidden]')).toHaveAttribute('aria-hidden', 'false');
+    vi.mocked(window.electronAPI.dialogs.pickFirmwareCode).mockResolvedValue({ path: '/custom/OVMF.fd' });
+    await user.click(files.querySelector('button')!);
+    expect(files).toHaveTextContent('OVMF.fd');
+    await user.click(bundled);
+    expect(files.closest('[aria-hidden]')).toHaveAttribute('aria-hidden', 'true');
+    expect(bundled).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('retains optional VNC passwords and hides inactive controls on repeated toggles', async () => {
+    const user = userEvent.setup();
+    render(<AppStoreProvider><MemoryRouter initialEntries={['/machines/new?template=win7']}>
+      <MachineBuilderPage />
+    </MemoryRouter></AppStoreProvider>);
+    await screen.findByLabelText('TCP 端口');
+    const toggle = () => screen.getByRole('switch', { name: 'VNC 外部连接' });
+    expect(screen.getByLabelText('TCP 端口')).toBeDisabled();
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    await user.click(screen.getByRole('button', { name: '局域网' }));
+    const password = screen.getByLabelText('VNC 密码');
+    expect(password).toBeDisabled();
+    const protect = screen.getByRole('switch', { name: '密码保护' });
+    await user.click(protect);
+    expect(password).toBeEnabled();
+    await user.click(protect);
+    expect(password).toBeDisabled();
+    fireEvent.click(toggle());
+    expect(screen.queryByRole('group', { name: '连接范围' })).toBeNull();
+    fireEvent.click(toggle());
+    expect(await screen.findByRole('button', { name: '局域网' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it.each([true, false])('offers Aero and respects renderer WHPX support (%s) on Windows 7', async (whpx) => {
     expect(defaultDiskInterfaceForMachine(createMachineFromTemplate('win7'))).toBe('sata');
     vi.mocked(window.electronAPI.runtime.getRuntimeEnvironment).mockResolvedValue({
@@ -191,6 +238,21 @@ describe('MachineBuilderPage', () => {
     await user.click(await screen.findByLabelText('显卡'));
     await user.click(await screen.findByRole('option', { name: /VMware SVGA 3D/ }));
     expect(await screen.findByText(/setup\.exe.*Aero/)).toBeInTheDocument();
+    const gl = screen.getByRole('radio', {name:'OpenGL'});
+    const normal = screen.getByRole('radio', {name:'Direct3D'});
+    const auto = screen.getByRole('radio', {name:'自动'});
+    const hint = screen.getByText('将在虚拟机每次启动时，检测你机器所能兼容的性能最好的渲染器并使用。');
+    expect(normal).toBeChecked();
+    expect(hint.closest('[aria-hidden]')).toHaveAttribute('aria-hidden','true');
+    await user.click(auto);
+    expect(auto).toBeChecked();
+    expect(hint.closest('[aria-hidden]')).toHaveAttribute('aria-hidden','false');
+    await user.click(gl);
+    expect(hint.closest('[aria-hidden]')).toHaveAttribute('aria-hidden','true');
+    expect(gl).toBeChecked();
+    expect(screen.getByText('SanakaGL 目前处于早期开发阶段，完全不稳定，可作为尝试使用。').closest('[aria-hidden]')).toHaveAttribute('aria-hidden', 'false');
+    await user.click(normal);
+    expect(normal).toBeChecked();
     await user.click(screen.getByLabelText('加速方式'));
     expect(Boolean(screen.queryByRole('option', { name: /WHPX/ }))).toBe(whpx);
   });

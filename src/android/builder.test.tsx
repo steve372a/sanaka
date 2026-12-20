@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { defaultSettings } from '../domain/defaults';
 import { createMachineFromTemplate } from '../domain/templates';
-import { parseSakaContent } from '../lib/saka';
+import { parseSakaContent, serializeSakaMachine } from '../lib/saka';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -101,6 +101,33 @@ describe('Android desktop builder integration', () => {
     expect(updated).toMatchObject({ kind: 'machine', disks: m.disks });
   });
 
+  it('passes the saved OpenGL choice to Android only for VMware SVGA 3D', async () => {
+    vi.resetModules();
+    const machine = createMachineFromTemplate('win7');
+    const path = `/machines/${machine.id}`;
+    const received: boolean[][] = [];
+    vi.stubGlobal('SanakaNative', {
+      read: (key: string) => key === path ? serializeSakaMachine(machine) : JSON.stringify({ vmvga: true, arch: 'arm64-v8a' }),
+      post: (message: string) => {
+        const request = JSON.parse(message);
+        if (request.action === 'start') received.push([request.openGL,request.autoRenderer]);
+        window.sanakaReply?.(request.seq, 'ok', '');
+      }
+    });
+    await import('./bridge');
+    const start = () => window.electronAPI.runtime.startMachine(path);
+    machine.display.gpu = 'vmvga';
+    expect(await start()).toMatchObject({ ok: true });
+    machine.display.renderer = 'opengl';
+    expect(await start()).toMatchObject({ ok: true });
+    machine.display.renderer = 'auto';
+    expect(await start()).toMatchObject({ ok: true });
+    machine.display.gpu = 'std';
+    expect(await start()).toMatchObject({ ok: true });
+    expect(received).toEqual([[false,false],[true,false],[false,true],[false,false]]);
+    vi.resetModules();
+  });
+
   it('adds the 3D device to the same x86_64 runtime only on supported PCs', async () => {
     const m = createMachineFromTemplate('win7');
     m.display.gpu = 'vmvga';
@@ -117,6 +144,9 @@ describe('Android desktop builder integration', () => {
     const { command } = await import('./runtime');
     const result = command(m);
     expect(result.binaryPath).toBe('qemu-system-x86_64');
+    const info = result.args.find((s: string) => s.startsWith('name=opt/sanaka/info,'));
+    expect(info?.split(':')[2]).toBe('00570069006e0037002e00710063006f00770032');
+    expect(command(m, true).args).not.toContain(info);
     const vga = command({ ...m, display: { ...m.display, gpu: 'std' } });
     expect(vga.binaryPath).toBe(result.binaryPath);
     expect(vga.args.join(' ')).not.toContain('vmvga');

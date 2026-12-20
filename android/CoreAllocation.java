@@ -23,7 +23,6 @@ final class CoreAllocation {
     private SortedSet<Integer> actual=new TreeSet<>();
     private ScheduledFuture<?> watch;
     private java.lang.Process child;
-    private String last="";
 
     CoreAllocation(Context c,String machine){
         context=c.getApplicationContext();id=machine;
@@ -52,12 +51,17 @@ final class CoreAllocation {
     void start(java.lang.Process vm){
         worker.execute(()->{
             child=vm;active=this;
-            watch=worker.scheduleWithFixedDelay(()->{
-                if(!child.isAlive())return;
-                try{refresh();apply(target(preset(),selection(),limited()),false);}
-                catch(Exception ignored){last="";actual.clear();}
-            },400,5000,TimeUnit.MILLISECONDS);
+            watch=worker.scheduleWithFixedDelay(this::verify,400,5000,TimeUnit.MILLISECONDS);
         });
+    }
+    static void visibilityChanged(){
+        worker.schedule(()->{if(active!=null)active.verify();},350,TimeUnit.MILLISECONDS);
+    }
+    private void verify(){
+        if(!child.isAlive())return;
+        // Android can reset thread affinity even when the saved CPU list is unchanged.
+        try{refresh();apply(target(preset(),selection(),limited()));}
+        catch(Exception ignored){actual.clear();}
     }
     void stop(){
         worker.execute(()->{
@@ -69,10 +73,9 @@ final class CoreAllocation {
         SortedSet<Integer> ids=CoreTopology.available();
         if(!ids.equals(topology.allowed))topology=new CoreTopology(ids);
     }
-    private boolean apply(Set<Integer> ids,boolean verify){
+    private boolean apply(Set<Integer> ids){
         String list=TextUtils.join(",",ids);
-        if(!verify && !last.isEmpty() && last.equals(list))return true;
-        last="";actual.clear();
+        actual.clear();
         if(list.isEmpty() || !child.isAlive())return false;
         try(LocalSocket socket=new LocalSocket()){
             socket.connect(new LocalSocketAddress(endpoint,LocalSocketAddress.Namespace.ABSTRACT));
@@ -81,8 +84,7 @@ final class CoreAllocation {
             String line=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII)).readLine();
             if(line==null || line.indexOf(',')<1)return false;
             actual=CoreTopology.parse(line.substring(line.indexOf(',')+1));
-            if(!actual.equals(ids))return false;
-            last=list;return true;
+            return actual.equals(ids);
         }catch(IOException|RuntimeException ignored){return false;}
     }
     static String request(Context c,JSONObject data)throws Exception{
@@ -107,9 +109,9 @@ final class CoreAllocation {
             if(!mode.matches("eco|high|max"))throw new IOException("请选择有效的性能模式");
         }
         SortedSet<Integer> wanted=target(mode,manual,reduced);
-        boolean verified=child==null || apply(wanted,true);
+        boolean verified=child==null || apply(wanted);
         if(save && console && !verified){
-            apply(target(preset(),selection(),reduced),true);
+            apply(target(preset(),selection(),reduced));
             throw new IOException("系统未允许所选核心或虚拟机暂时无响应，未保存本次更改");
         }
         if(save)prefs.edit().putString(console?"vm."+id:"mode",console?manual:mode).apply();

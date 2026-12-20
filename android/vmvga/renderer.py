@@ -1,6 +1,6 @@
 """Replace Windows HWND and Direct3D loader in the Android QEMU staging tree."""
 from pathlib import Path
-import sys,shutil
+import sys,shutil,subprocess
 root=Path(sys.argv[1]).resolve()
 src=root.parent/'aero-build/vmvga/hw/display'
 out=root/'qemu/hw/display'
@@ -25,3 +25,4 @@ for query in ('SRGBWRITE','POSTPIXELSHADER_BLENDING'):
 (out/file).write_text(s,encoding='utf8')
 vga=out/'vmware_vga.c'
 vga.write_text(vga.read_text('utf8').replace('the Windows graphics driver','Android Vulkan support'),encoding='utf8')
+subprocess.run([sys.executable,Path(__file__).resolve().parents[2]/'scripts/prepare-sanakagl.py',root/'qemu','android'],check=True)

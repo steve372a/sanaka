@@ -115,7 +115,7 @@ async function folder({ id, action, readonly }, app, dialog, win, runtime) {
   }
   const record = runtime.registry.get(id);
   if (!record?.qmpClient || record.status !== 'running') throw Error('虚拟机未运行');
-  if (record.snapshotBusy || record.usbBusy) throw Error('正在操作磁盘，请稍后重试');
+  if (record.snapshotBusy || record.usbBusy || record.physicalBusy) throw Error('正在操作磁盘，请稍后重试');
   const qmp = record.qmpClient;
   record.usbBusy = true;
   try {

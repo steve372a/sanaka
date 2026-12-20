@@ -2,6 +2,7 @@ import { ConsoleTransfers } from '../components/ConsoleTransfers';
 import { BootHelp } from '../components/BootHelp';
 import { BiosChoices, BiosConfirm, type FirmwareKey } from '../components/BiosMenu';
 import { SharePanel } from '../components/SharePanel';
+import { UsbPanel } from '../components/usb/UsbPanel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '../store/AppStore';
@@ -189,6 +190,7 @@ export function MachineConsolePage() {
   const t = useT();
   const [infoOpen, setInfoOpen] = useState(false);
   const [sharing,setSharing]=useState(false);
+  const [usbOpen,setUsbOpen]=useState(false);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [biosOpen,setBiosOpen] = useState(false);
@@ -499,6 +501,7 @@ export function MachineConsolePage() {
     <div className="page page--console">
       {hasLiveConsole && runtimeMachineId && window.sanakaLink?.windows && <ConsoleTransfers id={runtimeMachineId} view={viewportRef} onToolsChange={setFileToolsConnected}/>}
       {sharing && runtimeMachineId && <SharePanel id={runtimeMachineId} close={()=>setSharing(false)} type={text=>viewportRef.current?.sendText(text)}/>}
+      {hasLiveConsole && runtimeMachineId && window.sanakaLink?.windows && <UsbPanel key={runtimeMachineId} id={runtimeMachineId} title={machineTitle||runtimeMachineId} open={usbOpen} setOpen={setUsbOpen}/>}
       {snapshotsOpen && runtimeMachineId && <Snapshots key={runtimeMachineId} machineId={runtimeMachineId} close={() => setSnapshotsOpen(false)} />}
       {/* Fixed top toolbar */}
       <div className={`console-topbar ${isMobile ? 'console-topbar--mobile' : ''}`} role="toolbar" aria-label={t('console.title')}>
@@ -572,8 +575,10 @@ export function MachineConsolePage() {
             </button>
             {menuOpen && (
               <div className="console-dropdown__menu" role="menu">
+                {window.sanakaLink?.windows && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
+                  onClick={()=>{setMenuOpen(false);setUsbOpen(true);}}>USB 设备</button>}
                 {window.sanakaLink && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
-                  onClick={()=>{setMenuOpen(false);setSharing(true);}}>文件共享</button>}
+                  onClick={()=>{setMenuOpen(false);setSharing(true);}}>{window.sanakaLink.windows ? '文件共享与双向拖拽' : '文件共享'}</button>}
                 {window.electronAPI.runtime.snapshot && <button className="console-dropdown__item" type="button" role="menuitem"
                   disabled={status !== 'running'} onClick={() => { setMenuOpen(false); setEnhancementsOpen(false); setSnapshotsOpen(true); }}>
                   {t('console.snapshots.title')}

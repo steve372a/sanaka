@@ -83,6 +83,11 @@ export function CoreAllocation({ id, close }: {id?:string; close?:()=>void}) {
         {!report.verified && <small role="alert">暂时无法确认虚拟机的核心分配，系统可能限制了可用范围。</small>}
       </>}
     </>}
+    {!id && <div className="core-policy__summary">
+      <strong>后台运行</strong>
+      <button type="button" onClick={()=>void native('batterySettings').catch(()=>setError('请在系统设置中打开 Sanaka 的应用信息，查看电池设置'))}>打开应用信息</button>
+      <small>虚拟机运行时会保持 CPU 唤醒，熄屏后也会耗电。如果切到后台后明显变慢，可在系统电池设置中允许 Sanaka 后台运行。</small>
+    </div>}
     {error && <small role="alert">{error}</small>}
     <div className="core-policy__actions">
       {(error || (report && (!report.verified || !all.length))) && <button type="button" disabled={busy} onClick={()=>void request()}>刷新</button>}

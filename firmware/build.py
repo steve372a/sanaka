@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
-from art import artwork, translations
+from art import artwork, translations, info_glyphs
 
 from PIL import Image, ImageDraw, ImageFont
 from efi import build as build_efi
@@ -61,6 +61,7 @@ def pack(binary):
             urllib.request.urlretrieve('https://raw.githubusercontent.com/adobe-fonts/source-han-sans/release/OTF/SimplifiedChinese/' + font.name, font)
         # artwork checks the pinned font digest before opening it with Pillow.
         atlases = {lang: artwork(font, lang) for lang in ('chn', 'eng')}
+        glyphs = info_glyphs(font)
         splashes = {}
         for lang in atlases:
             image = Image.open(ROOT / f'{lang}.png').convert('RGB')
@@ -82,8 +83,12 @@ def pack(binary):
             raise ValueError('Menu exceeds ROM layout')
         prefix = b'SNM2'.ljust(16,b'\0') + menu
         prefix = prefix.ljust(65536,b'\0') + atlas
-        (ROOT / f'bios-sanaka-{lang}.bin').write_bytes(prefix.ljust(768*1024,b'\0') + art + rom[len(art):])
-        build_efi(lang, atlas, art)
+        # Grow downwards so the original SeaBIOS, entry point and atlas stay put.
+        if len(glyphs)>3*1024*1024:
+            raise ValueError('Name glyphs exceed ROM prefix')
+        rom_image = glyphs.ljust(3*1024*1024,b'\0') + prefix.ljust(768*1024,b'\0')
+        (ROOT / f'bios-sanaka-{lang}.bin').write_bytes(rom_image + art + rom[len(art):])
+        build_efi(lang, atlas, art, glyphs)
 
 
 if __name__ == '__main__':

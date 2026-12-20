@@ -14,6 +14,7 @@ import org.json.*;
 
 public final class MainActivity extends Activity {
     private WebShell shell;
+    private PhysicalUsb usb;
     private final DiskWorkspace workspace=new DiskWorkspace();
     private boolean menuOpen,guestGesture;
     private final android.graphics.RectF overlay=new android.graphics.RectF();
@@ -29,6 +30,11 @@ public final class MainActivity extends Activity {
     private boolean edgeToEdgeGuest;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
+            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction()) || Intent.ACTION_SCREEN_ON.equals(i.getAction())){
+                if(guest!=null)guest.screenChanged();
+                CoreAllocation.visibilityChanged();
+                return;
+            }
             if(i.hasExtra("bios")){event("bios",i.getStringExtra("bios"));return;}
             if(i.hasExtra("bootFailure")){event("bootFailure",i.getStringExtra("bootFailure"));return;}
             starting=false;
@@ -58,9 +64,12 @@ public final class MainActivity extends Activity {
         });
         setContentView(root);
         IntentFilter filter=new IntentFilter(VmService.UPDATE);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
         if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,filter,RECEIVER_NOT_EXPORTED);
         else registerReceiver(receiver,filter);
         shell=new WebShell(this,root,store);
+        usb=new PhysicalUsb(this,()->event("usbChanged",""));
         shell.start(false);
     }
     void applyWindow(boolean console,boolean dark,int color){
@@ -173,6 +182,8 @@ public final class MainActivity extends Activity {
         String arch=data.optString("arch");
         java.util.ArrayList<String> args=engine.validate(arch,data.getJSONArray("args"));
         startForegroundService(new Intent(this,VmService.class).putExtra("machineId",id).putExtra("arch",arch).putStringArrayListExtra("args",args)
+            .putExtra("openGL",data.optBoolean("openGL",false))
+            .putExtra("autoRenderer",data.optBoolean("autoRenderer",false))
             .putExtra("vnc",data.optString("vnc",""))
             .putExtra("clipboard",data.optBoolean("clipboard")?mac(id):""));
         starting=true;
@@ -182,11 +193,20 @@ public final class MainActivity extends Activity {
         try{
             String action=data.getString("action"),id=data.optString("id");
             switch(action){
+                case "physicalUsb":usb.request(data,(value,error)->runOnUiThread(()->reply(data,value,error)));return;
                 case "sealVnc":reply(data,VncListener.seal(id,data),"");return;
                 case "theme":applyWindow(data.optBoolean("consoleOpen"),data.optBoolean("dark"),Color.parseColor(data.getString("color")));break;
                 case "exit":moveTaskToBack(true);break;
                 case "detach":detach();break;
                 case "viewport":place(data);break;
+                case "batterySettings":
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package",getPackageName(),null)));
+                    } catch(ActivityNotFoundException|SecurityException ex){
+                        throw new IOException("请在系统设置中打开 Sanaka 的应用信息，查看电池设置");
+                    }
+                    reply(data,"ok","");return;
                 case "coreAllocation":
                     CoreAllocation.worker.execute(()->{
                         try{String value=CoreAllocation.request(this,data);runOnUiThread(()->reply(data,value,""));}
@@ -396,6 +416,9 @@ public final class MainActivity extends Activity {
             }
         });
     }
+    @Override protected void onStart(){super.onStart();CoreAllocation.visibilityChanged();}
+    @Override protected void onStop(){super.onStop();CoreAllocation.visibilityChanged();}
+
     private void finishFile(JSONObject req,String value,String error,boolean quiet){
         if(!quiet){transfer=null;event("progress","");}
         reply(req,value,error);
@@ -490,6 +513,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed(){shell.back();}
     void closeWorkspace(){files.execute(workspace::close);}
     @Override public void onDestroy(){
+        if(usb!=null)usb.close();
         closeWorkspace();
         if(gpuCheck!=null)gpuCheck.cancel();
         shell.close();remote.destroy();unregisterReceiver(receiver);detach();super.onDestroy();

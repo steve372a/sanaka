@@ -4,11 +4,14 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 
-def build(lang, atlas, art):
+def build(lang, atlas, art, glyphs):
     headers = Path(os.environ.get('GNU_EFI_INCLUDE', root.parent/'release/gnu-efi-3.0.18/inc'))
     with tempfile.TemporaryDirectory() as work:
         obj = Path(work)/'efi.obj'
+        (Path(work)/'glyphs.bin').write_bytes(glyphs)
         with open(Path(work)/'resources.h','w') as f:
+            f.write('extern const unsigned char sn_glyphs[] __asm__("sn_glyphs");\n')
+            f.write(r'__asm__(".pushsection .rdata,\"dr\"\nsn_glyphs:\n.incbin \"glyphs.bin\"\n.popsection");'+'\n')
             for name, data in [('atlas',atlas),('splash',art)]:
                 f.write('static const unsigned char sn_'+name+'[] __attribute__((aligned(8))) = {')
                 for i in range(0,len(data),256): f.write(','.join(map(str,data[i:i+256]))+',\n')
@@ -17,7 +20,7 @@ def build(lang, atlas, art):
             dest=root/f'sanaka-{arch}-{lang}.efi'
             subprocess.run(['clang','--target='+arch+'-windows-gnu','-O3','-ffreestanding','-fno-stack-protector',
                 '-mno-red-zone','-mno-stack-arg-probe','-fshort-wchar','-DGNU_EFI_USE_MS_ABI','-I',headers,'-I',work,
-                '-c',root/'efi.c','-o',obj],check=True)
+                '-c',root/'efi.c','-o',obj],check=True,cwd=work)
             subprocess.run(['ld.lld.exe' if os.name=='nt' else 'ld.lld','-flavor','link','/machine:'+machine,'/entry:efi_main','/subsystem:efi_application',
                 '/filealign:4096','/nodefaultlib','/timestamp:0','/out:'+str(dest),obj],check=True)
             # QEMU's x86 direct boot transport expects a Linux setup header.

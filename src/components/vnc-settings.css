@@ -24,11 +24,18 @@
 .vnc-access__title strong { font-weight: 600; }
 .vnc-access__title small { display: block; margin-top: 2px; color: var(--muted); font-size: .78rem; }
 .vnc-access .ios-toggle input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 3px; }
-.vnc-access__body { display: grid; gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.vnc-access__body { display: grid; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.vnc-access__body > .vnc-access__row, .vnc-access__body .settings-disclosure__content > *, .vnc-access [role=alert] { margin-top: 16px; }
 .vnc-access__fields { display: grid; grid-template-columns: minmax(210px, 2fr) minmax(96px, 1fr); gap: 14px; }
 .vnc-access .field { min-width: 0; display: grid; gap: 6px; }
 .vnc-access .field input { width: 100%; min-width: 0; height: 40px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
-.vnc-access__scope { display: flex; padding: 3px; border-radius: 12px; background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.vnc-access__scope { position: relative; isolation: isolate; display: flex; padding: 3px; border-radius: 12px; background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.vnc-access__scope::before {
+  content: ''; position: absolute; inset: 3px auto 3px 3px; z-index: -1;
+  width: calc(50% - 3px); border-radius: 9px;
+  background: var(--surface-container-lowest); box-shadow: 0 1px 4px #0001;
+}
+.vnc-access__scope[data-lan=true]::before { transform: translateX(100%); }
 .vnc-access__scope button {
   flex: 1;
   display: flex;
@@ -45,7 +52,21 @@
   font-size: .82rem;
   cursor: pointer;
 }
-.vnc-access__scope button[aria-pressed=true] { color: var(--primary); background: var(--surface-container-lowest); box-shadow: 0 1px 4px #0001; }
+.vnc-access__scope button[aria-pressed=true] { color: var(--primary-text, var(--text)); }
+.vnc-access[data-enabled=true] { border-color: color-mix(in srgb, var(--primary) 38%, var(--line)); }
+.vnc-access[data-enabled=true] .vnc-access__mark { background: var(--primary-soft); color: var(--primary-text, var(--text)); }
+@media (prefers-reduced-motion: no-preference) {
+  .vnc-access, .vnc-access__mark, .vnc-access__scope button { transition: color .24s, border-color .32s, background-color .32s; }
+  .vnc-access__scope::before, .vnc-access .ios-toggle__thumb { transition: transform .38s cubic-bezier(.2,.86,.22,1.08); }
+  .vnc-access[data-enabled=true] .vnc-access__mark svg { animation: vnc-connect .46s cubic-bezier(.19,.78,.25,1); }
+}
+html[data-reduced-motion=true] .vnc-access__mark svg { animation: none !important; }
+@keyframes vnc-connect {
+  0% { transform: scale(1); }
+  28% { transform: scale(.82) translateY(1px); }
+  68% { transform: scale(1.1) translateY(-1px); }
+  100% { transform: none; }
+}
 .vnc-access__notice { display: flex; align-items: flex-start; gap: 8px; font-size: .78rem; line-height: 1.55; background: #e6971317; border-radius: 10px; padding: 10px 12px; }
 .vnc-access__notice svg { color: #bf7914; }
 .vnc-access [role=alert] { color: var(--danger); font-size: .8rem; }

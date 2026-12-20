@@ -174,6 +174,8 @@ const api = {
       try {
         const m = parseSakaContent(storage.read(path)) as SakaMachine;
         await native('start', { id: m.id, arch: m.system.arch, args: command(m).args,
+          openGL: m.display.gpu === 'vmvga' && m.display.renderer === 'opengl',
+          autoRenderer: m.display.gpu === 'vmvga' && m.display.renderer === 'auto',
           vnc: m.network.vnc,
           clipboard: m.integration.clipboard.enabled && m.network.enabled });
         running = m.id;
