@@ -34,7 +34,6 @@ fi
   --enable-fdt=system \
   --disable-rust \
   --disable-plugins \
-  --disable-download \
   --disable-werror \
   --disable-docs \
   --disable-gtk \
