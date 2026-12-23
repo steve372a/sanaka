@@ -36,5 +36,13 @@ it('builds an updater-compatible manifest only with all five matching installers
       expect(asset.size).toBe(data.length);
       expect(asset.sha256).toBe(createHash('sha256').update(data).digest('hex'));
     }
+    if (pkg.version === '0.9.0-beta') {
+      await fs.unlink(path.join(directory, `sanaka-${version}-macos-aarch64.dmg`));
+      await expect(generate()).rejects.toThrow('macos-aarch64.dmg');
+      const partial = await desktopUpdate(directory, 'steve372a/sanaka', undefined, {deferMac:true});
+      const beta = normalizeManifest(parse(partial.content));
+      expect(beta.assets).toEqual(manifest.assets.filter(asset => asset.platform !== 'darwin'));
+      expect(beta.notes).toContain('macOS 版暂缓发布');
+    }
   } finally { await fs.rm(directory, {recursive:true, force:true}); }
 });

@@ -15,6 +15,10 @@ on:
         description: Optional successful Windows retry for the original tag build
         type: string
         required: false
+      defer_mac:
+        description: Defer the 0.9.0 Beta DMG if macOS failed verification
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -30,6 +34,7 @@ jobs:
       RUN_ID: ${{ inputs.run_id }}
       MAC_RUN_ID: ${{ inputs.mac_run_id }}
       WIN_RUN_ID: ${{ inputs.win_run_id }}
+      DEFER_MAC: ${{ inputs.defer_mac }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Require a completed build of the exact draft commit
@@ -55,13 +60,19 @@ jobs:
               fi
               gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" | jq -e --arg name "$name" --arg step "$step" 'any(.jobs[]; .name == $name and .conclusion == "success" and ($step == "" or any(.steps[]; .name == $step and .conclusion == "success")))'
             }
-            verify_platform "$MAC_RUN_ID" 'macOS aarch64' 'Resolve original release tag build'
+            if [[ "$DEFER_MAC" == true ]]; then
+              test -z "$MAC_RUN_ID"
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" | jq -e 'any(.jobs[]; .name == "macOS aarch64" and .conclusion == "failure")'
+            else
+              verify_platform "$MAC_RUN_ID" 'macOS aarch64' 'Resolve original release tag build'
+            fi
             verify_platform "$WIN_RUN_ID" 'Windows x64' 'Confirm Windows release source'
             verify_platform '' 'Linux amd64' ''
             verify_platform '' 'Linux aarch64' ''
             test "$(jq -r .head_sha <<< "$original")" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.9.0-beta" --jq .object.sha)"
             test "$(jq -r .head_sha <<< "$original")" = '2c064592496fce0062e527fdd13d583c2a877cde'
           else
+            test "$DEFER_MAC" != true
             jq -e '.event == "workflow_dispatch" and .head_branch == "main" and .conclusion == "success"' <<< "$original"
           fi
           sha=$(jq -r .head_sha <<< "$original")
@@ -101,7 +112,12 @@ jobs:
           npm ci --omit=dev --ignore-scripts
           tag="v$(node -p "require('./package.json').version")"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir packages -p "$(node build/artifact-names.js file android arm64 apk)" -p sanaka-tools.iso -p setup.exe
-          node build/desktop-update.js packages "$GITHUB_REPOSITORY" "$tag"
+          flags=()
+          if [[ "$DEFER_MAC" == true ]]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build/desktop-update.js?ref=$GITHUB_SHA" > build/desktop-update.js
+            flags+=(--defer-mac)
+          fi
+          node build/desktop-update.js packages "$GITHUB_REPOSITORY" "$tag" "${flags[@]}"
           (cd packages && sha256sum -- * > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: inputs.mac_run_id || inputs.win_run_id
@@ -120,13 +136,16 @@ jobs:
           jq -r '.assets[] | select(.name | test("\\.apk$|^sanaka-tools.iso$|^setup.exe$")) | (.digest | sub("^sha256:";"")) + "  " + .name' <<< "$draft" > "$RUNNER_TEMP/remote"
           test "$(wc -l < "$RUNNER_TEMP/remote")" -eq 3
           while IFS= read -r line; do grep -Fx -- "$line" SHA256SUMS.txt; done < "$RUNNER_TEMP/remote"
+          shopt -s nullglob
           packages=(sanaka-*.exe sanaka-*.dmg sanaka-*.deb *.toml)
-          test "${#packages[@]}" -eq 5
+          expected=5
+          if [[ "$DEFER_MAC" == true ]]; then expected=4; fi
+          test "${#packages[@]}" -eq "$expected"
           for file in "${packages[@]}"; do
             sum=$(sha256sum -- "$file")
             grep -Fx -- "$sum" SHA256SUMS.txt
           done
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "${packages[@]}" SHA256SUMS.txt
           gh api "repos/$GITHUB_REPOSITORY/releases/$(jq -r .id <<< "$draft")" > "$RUNNER_TEMP/final.json"
-          jq -e '.draft and (.assets | length == 9) and all(.assets[]; .state == "uploaded")' "$RUNNER_TEMP/final.json"
+          jq -e --argjson count "$((expected+4))" '.draft and (.assets | length == $count) and all(.assets[]; .state == "uploaded")' "$RUNNER_TEMP/final.json"
           jq -r '.assets[] | select(.name != "SHA256SUMS.txt") | (.digest | sub("^sha256:";"")) + "  " + .name' "$RUNNER_TEMP/final.json" | sort | diff - <(sort SHA256SUMS.txt)
