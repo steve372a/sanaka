@@ -4,11 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Main build or original tag build for a macOS retry
+        description: Main build or original tag build for platform retries
         type: string
         required: true
       mac_run_id:
         description: Optional successful macOS retry for the original tag build
+        type: string
+        required: false
+      win_run_id:
+        description: Optional successful Windows retry for the original tag build
         type: string
         required: false
 
@@ -25,6 +29,7 @@ jobs:
     env:
       RUN_ID: ${{ inputs.run_id }}
       MAC_RUN_ID: ${{ inputs.mac_run_id }}
+      WIN_RUN_ID: ${{ inputs.win_run_id }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Require a completed build of the exact draft commit
@@ -37,14 +42,25 @@ jobs:
               select(.head_repository.full_name == $repo and .path == ".github/workflows/build-release.yml" and .status == "completed")'
           }
           original=$(build "$RUN_ID")
-          if [[ -n "$MAC_RUN_ID" ]]; then
-            [[ "$MAC_RUN_ID" =~ ^[0-9]+$ ]]
+          if [[ -n "$MAC_RUN_ID$WIN_RUN_ID" ]]; then
             jq -e '.event == "push" and .head_branch == "v0.9.0-beta"' <<< "$original"
-            mac=$(build "$MAC_RUN_ID")
-            jq -e '.event == "workflow_dispatch" and .head_branch == "main" and .conclusion == "success"' <<< "$mac"
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MAC_RUN_ID/jobs" | jq -e 'any(.jobs[]; .name == "macOS aarch64" and .conclusion == "success" and any(.steps[]; .name == "Resolve original release tag build" and .conclusion == "success"))'
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" | jq -e '[.jobs[] | select(.conclusion == "success") | .name] | contains(["Linux amd64","Linux aarch64","Windows x64"])'
+            verify_platform() {
+              local id="$1" name="$2" step="$3"
+              if [[ -n "$id" ]]; then
+                [[ "$id" =~ ^[0-9]+$ ]]
+                build "$id" | jq -e '.event == "workflow_dispatch" and .head_branch == "main" and .conclusion == "success"'
+              else
+                id="$RUN_ID"
+                step=""
+              fi
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" | jq -e --arg name "$name" --arg step "$step" 'any(.jobs[]; .name == $name and .conclusion == "success" and ($step == "" or any(.steps[]; .name == $step and .conclusion == "success")))'
+            }
+            verify_platform "$MAC_RUN_ID" 'macOS aarch64' 'Resolve original release tag build'
+            verify_platform "$WIN_RUN_ID" 'Windows x64' 'Confirm Windows release source'
+            verify_platform '' 'Linux amd64' ''
+            verify_platform '' 'Linux aarch64' ''
             test "$(jq -r .head_sha <<< "$original")" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.9.0-beta" --jq .object.sha)"
+            test "$(jq -r .head_sha <<< "$original")" = '2c064592496fce0062e527fdd13d583c2a877cde'
           else
             jq -e '.event == "workflow_dispatch" and .head_branch == "main" and .conclusion == "success"' <<< "$original"
           fi
@@ -67,12 +83,19 @@ jobs:
           run-id: ${{ inputs.mac_run_id }}
           name: sanaka-macos-aarch64
           path: packages
+      - uses: actions/download-artifact@v4
+        if: inputs.win_run_id
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.win_run_id }}
+          name: sanaka-windows-x64
+          path: packages
       - uses: actions/setup-node@v4
-        if: inputs.mac_run_id
+        if: inputs.mac_run_id || inputs.win_run_id
         with:
           node-version: 22
       - name: Generate combined update metadata for the recovered build
-        if: inputs.mac_run_id
+        if: inputs.mac_run_id || inputs.win_run_id
         run: |
           set -euo pipefail
           npm ci --omit=dev --ignore-scripts
@@ -81,7 +104,7 @@ jobs:
           node build/desktop-update.js packages "$GITHUB_REPOSITORY" "$tag"
           (cd packages && sha256sum -- * > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
-        if: inputs.mac_run_id
+        if: inputs.mac_run_id || inputs.win_run_id
         with:
           name: desktop-update-candidate
           path: |

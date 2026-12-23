@@ -2,6 +2,7 @@
 import { it, expect } from 'vitest';
 import { once } from 'node:events';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -16,23 +17,18 @@ it('pairs only after approval, tunnels a screen, revokes sessions on stop', asyn
   });
   display.listen(0, '127.0.0.1');
   await once(display, 'listening');
-  const tmp = net.createServer();
-  tmp.listen(0, '127.0.0.1');
-  await once(tmp, 'listening');
-  const port = tmp.address().port;
-  tmp.close();
-  await once(tmp, 'close');
   const sound = [];
   let allow = false,
     frames = '';
   const host = new RemoteService({
     bind: '127.0.0.1',
-    port,
+    // Let the OS bind both listeners. A released TCP port can be busy on UDP.
+    port: 0,
     approve: async () => allow,
     command: (q) => (q.action === 'screen' ? display.address().port : [{ title: 'test' }])
   });
   const peer = new RemoteService({
-    port,
+    port: 0,
     emitAudio: (value) => sound.push(value),
     emit: (chunk) => {
       if (chunk !== 'open') frames += Buffer.from(chunk, 'base64').toString();
@@ -41,6 +37,15 @@ it('pairs only after approval, tunnels a screen, revokes sessions on stop', asyn
   try {
     const password = 'test-only-pass';
     const state = await host.start(password);
+    const discovery = dgram.createSocket('udp4');
+    try {
+      const response = once(discovery, 'message', { signal: AbortSignal.timeout(3000) });
+      discovery.send('SANAKA-DISCOVER-1', host.udp.address().port, '127.0.0.1');
+      expect(JSON.parse((await response)[0].toString())).toMatchObject({protocol: 'SANAKA-DISCOVER-1', kind: 'desktop'});
+    } finally {
+      discovery.close();
+    }
+    peer.port = host.server.address().port;
     const pin = await peer.request({ action: 'probe', ip: '127.0.0.1' });
     expect(pin).toBe(state.pin);
     await expect(peer.request({ action: 'list' })).rejects.toThrow();
