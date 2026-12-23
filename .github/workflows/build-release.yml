@@ -2,11 +2,17 @@ name: Build and Release
 
 on:
   workflow_dispatch:
+    inputs:
+      retry_mac_for:
+        description: Optional tag build run ID whose macOS runner was unavailable
+        type: string
+        required: false
   push:
     tags:
       - 'v*'
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -21,6 +27,7 @@ env:
 
 jobs:
   build-windows-x64:
+    if: ${{ !inputs.retry_mac_for }}
     name: Windows x64
     runs-on: windows-latest
     env:
@@ -141,13 +148,26 @@ jobs:
 
   build-macos-aarch64:
     name: macOS aarch64
-    runs-on: macos-15
+    runs-on: ${{ inputs.retry_mac_for && 'macos-26' || 'macos-15' }}
     env:
       SANAKA_QEMU_BUILD_DIR: ${{ github.workspace }}/release/display60/qemu/build-sanaka
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Resolve original release tag build
+        if: inputs.retry_mac_for
+        id: retry
+        env:
+          ORIGINAL: ${{ inputs.retry_mac_for }}
+        run: |
+          set -euo pipefail
+          [[ "$ORIGINAL" =~ ^[0-9]+$ ]]
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL" | jq -er --arg repo "$GITHUB_REPOSITORY" 'select(.event == "push" and .path == ".github/workflows/build-release.yml" and .head_repository.full_name == $repo and .head_branch == "v0.9.0-beta") | .head_sha')
+          test "$sha" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.9.0-beta" --jq .object.sha)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.retry.outputs.sha || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -204,6 +224,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
+    if: ${{ !inputs.retry_mac_for }}
     name: Linux ${{ matrix.name }}
     strategy:
       fail-fast: false
