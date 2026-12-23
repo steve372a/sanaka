@@ -1,50 +1,39 @@
-version = "0.0.4-beta"
+version = "0.9.0-beta"
 channel = "beta"
 mandatory = false
-pub_date = "2026-08-06"
-url = "https://github.com/steve372a/sanaka/releases"
-title = "Sanaka 0.0.4 Beta"
-
-notes = """
-1、支持指定外部 QEMU 安装目录，也可以扫描电脑中的 QEMU，并显示当前生效路径、版本和来源。
-2、重做“连接到 VNC”，增加最近连接、点击重连、按需密码窗口和安全记住密码。
-3、重做虚拟机首页、详情页、创建页和设置页，统一界面层级并增加启动、删除和列表排序动画。
-4、新增“减弱动态效果”，开启后将大幅位移和缩放动画替换为淡入淡出。
-5、改进强调色与深浅主题，支持自定义配色模板，并提高浅色界面的可读性。
-6、改进检查更新：清单迁回 Sanaka 仓库，GitHub 访问失败时自动切换代理，并增加五点加载动画。
-7、修复编辑虚拟机时切换模板、最近虚拟机排序、新建草稿提前出现等问题。
-8、修复 Windows 安装包未完整携带 QEMU 资源，以及 macOS 成品签名损坏导致“应用已损坏”的问题。
-9、修复 Windows 宿主机上 Linux 模板重新进入后恢复 TCG 和默认机器类型的问题。
-"""
-
-[[assets]]
-platform = "darwin"
-arch = "arm64"
-file_name = "sanaka-0.0.4beta-macos-aarch64.dmg"
-url = "https://github.com/steve372a/sanaka/releases/download/v0.0.4%28beta%29/sanaka-0.0.4beta-macos-aarch64.dmg"
-sha256 = "6108179486261f9195bc16cd4d66533e7701f8585d5c3d3a1a516546b2cf4639"
-size = 197010263
+pub_date = "2026-12-23"
+url = "https://github.com/steve372a/sanaka/releases/tag/v0.9.0-beta"
+title = "Sanaka 0.9.0-beta"
+notes = "macOS 版暂缓发布，请 Mac 用户继续使用原版本。\n新增 Android ARM64 版、Sanaka BIOS 和 UEFI、Remote 共享、镜像分区管理及运行实况。\n改进双浏览器观看同一虚拟机时的残影恢复（#8）。请先关闭虚拟机并备份重要数据。"
 
 [[assets]]
 platform = "win32"
 arch = "x64"
-file_name = "sanaka-0.0.4beta-win-x64.exe"
-url = "https://github.com/steve372a/sanaka/releases/download/v0.0.4%28beta%29/sanaka-0.0.4beta-win-x64.exe"
-sha256 = "51dd0876d7b506a74fbf7dd7a1ad1d3051b061103a18d0fffb0f5375e8299c2c"
-size = 212470559
+file_name = "sanaka-0.9.0beta-win-x64.exe"
+size = 364055195
+sha256 = "9f8f1377ddc08c51ef7e5f3b13b4382472f6d224b494ee9cffe5684a6e991bb0"
+url = "https://github.com/steve372a/sanaka/releases/download/v0.9.0-beta/sanaka-0.9.0beta-win-x64.exe"
 
 [[assets]]
 platform = "linux"
 arch = "x64"
-file_name = "sanaka-0.0.4beta-linux-amd64.deb"
-url = "https://github.com/steve372a/sanaka/releases/download/v0.0.4%28beta%29/sanaka-0.0.4beta-linux-amd64.deb"
-sha256 = "e170fa31b19cbc616d2e83c92d148a50d58abdc42b57c908e04432e881888a43"
-size = 134314404
+file_name = "sanaka-0.9.0beta-linux-amd64.deb"
+size = 302789800
+sha256 = "b4a4e3c97468f32d1cb0de9d8fccc7877494cd059d9b20ad12861e984e97e9a6"
+url = "https://github.com/steve372a/sanaka/releases/download/v0.9.0-beta/sanaka-0.9.0beta-linux-amd64.deb"
 
 [[assets]]
 platform = "linux"
 arch = "arm64"
-file_name = "sanaka-0.0.4beta-linux-aarch64.deb"
-url = "https://github.com/steve372a/sanaka/releases/download/v0.0.4%28beta%29/sanaka-0.0.4beta-linux-aarch64.deb"
-sha256 = "a791eca78cadb5e5ec830a3876394b27406f092d1ae093d46b88651c9fc248bc"
-size = 128999496
+file_name = "sanaka-0.9.0beta-linux-aarch64.deb"
+size = 295961984
+sha256 = "d0f6ec95b0e3da4d5b11f31259621dfd8b0e78bcbc8eadc30183b5f4bc0328ef"
+url = "https://github.com/steve372a/sanaka/releases/download/v0.9.0-beta/sanaka-0.9.0beta-linux-aarch64.deb"
+
+[[assets]]
+platform = "android"
+arch = "arm64"
+file_name = "sanaka-0.9.0beta-android-arm64.apk"
+size = 256421299
+sha256 = "5f3a3c15eedca91a87da66f5588bb36f9ac2cb2595c3958ae6c96da523dfec6e"
+url = "https://github.com/steve372a/sanaka/releases/download/v0.9.0-beta/sanaka-0.9.0beta-android-arm64.apk"
