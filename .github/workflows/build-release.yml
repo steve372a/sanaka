@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ inputs.retry_mac_for && 'mac-retry' || inputs.retry_windows_beta && 'windows-retry' || 'all' }}
   cancel-in-progress: false
 
 env:
