@@ -6,3 +6,8 @@
 *.ini text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
+docs/issue-8/**/*.json text eol=lf
+docs/issue-8/**/*.txt text eol=lf
+docs/issue-8/**/*.py text eol=lf
+docs/issue-8/**/*.cjs text eol=lf
+docs/issue-8/**/*.asm text eol=lf
