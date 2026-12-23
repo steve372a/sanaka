@@ -7,6 +7,10 @@ on:
         description: Optional tag build run ID whose macOS runner was unavailable
         type: string
         required: false
+      retry_windows_beta:
+        description: Rebuild only Windows x64 for the 0.9.0 Beta release tag
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -36,6 +40,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.retry_windows_beta && 'refs/tags/v0.9.0-beta' || github.sha }}
+      - name: Confirm Windows release source
+        if: inputs.retry_windows_beta
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '2c064592496fce0062e527fdd13d583c2a877cde') { throw 'Unexpected release tag commit' }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -147,6 +158,7 @@ jobs:
           if-no-files-found: error
 
   build-macos-aarch64:
+    if: ${{ !inputs.retry_windows_beta }}
     name: macOS aarch64
     runs-on: ${{ inputs.retry_mac_for && 'macos-26' || 'macos-15' }}
     env:
@@ -224,7 +236,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    if: ${{ !inputs.retry_mac_for }}
+    if: ${{ !inputs.retry_mac_for && !inputs.retry_windows_beta }}
     name: Linux ${{ matrix.name }}
     strategy:
       fail-fast: false
