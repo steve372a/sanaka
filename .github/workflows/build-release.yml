@@ -192,7 +192,9 @@ jobs:
           grep -F '"usb-host"' "$RUNNER_TEMP/sanaka-machines.txt"
           "$(dirname "$qemu_path")/sanaka-usb" > /dev/null
           python3 scripts/test-desktop-firmware.py release/mac-arm64/Sanaka.app/Contents/Resources
-          python3 scripts/test-qemu-display.py --qemu "$qemu_path" --bios "$qemu_data"
+          # Record the CPU-paced guest separately from the transport saturation test.
+          python3 scripts/test-qemu-display.py --qemu "$qemu_path" --bios "$qemu_data" --trace-source --report-only
+          python3 scripts/test-qemu-display.py --qemu "$qemu_path" --bios "$qemu_data" --trace-source --delay-loops 1
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
