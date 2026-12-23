@@ -3,138 +3,24 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const UPDATE_CHANNELS = ['release', 'beta'];
+const { detectUpdateChannel, compareVersions, normalizeManifest, isManifestCompatible } = require('./UpdateManifest');
 const DEFAULT_STARTUP_DELAY_MS = 5_000;
 const DEFAULT_CHECK_INTERVAL_MS = 8 * 60 * 60 * 1_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
 const GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com/steve372a/sanaka/main/updates';
+const GITHUB_CONTENTS = 'https://api.github.com/repos/steve372a/sanaka/contents/updates';
 const GHPROXY_BASE_URL = 'https://ghproxy.net/';
 const DEFAULT_DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_MANIFEST_URLS = {
   release: [
     `${GITHUB_RAW_BASE_URL}/release.toml`,
-    `${GHPROXY_BASE_URL}${GITHUB_RAW_BASE_URL}/release.toml`
+    `${GITHUB_CONTENTS}/release.toml?ref=main`
   ],
   beta: [
     `${GITHUB_RAW_BASE_URL}/beta.toml`,
-    `${GHPROXY_BASE_URL}${GITHUB_RAW_BASE_URL}/beta.toml`
+    `${GITHUB_CONTENTS}/beta.toml?ref=main`
   ]
 };
-
-function detectUpdateChannel(version) {
-  return typeof version === 'string' && /beta/i.test(version) ? 'beta' : 'release';
-}
-
-function tokenizePreRelease(value) {
-  if (!value) return [];
-  return value.split('.').filter(Boolean).map((token) => (/^\d+$/.test(token) ? Number(token) : token.toLowerCase()));
-}
-
-function parseVersion(version) {
-  const normalized = String(version || '').trim();
-  const match = normalized.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
-  if (!match) return null;
-  return {
-    raw: normalized,
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    preRelease: tokenizePreRelease(match[4])
-  };
-}
-
-function compareIdentifiers(left, right) {
-  const leftIsNumber = typeof left === 'number';
-  const rightIsNumber = typeof right === 'number';
-  if (leftIsNumber && rightIsNumber) return left - right;
-  if (leftIsNumber) return -1;
-  if (rightIsNumber) return 1;
-  return String(left).localeCompare(String(right));
-}
-
-function compareVersions(leftVersion, rightVersion) {
-  const left = parseVersion(leftVersion);
-  const right = parseVersion(rightVersion);
-  if (!left || !right) {
-    return String(leftVersion).localeCompare(String(rightVersion), undefined, { numeric: true, sensitivity: 'base' });
-  }
-  if (left.major !== right.major) return left.major - right.major;
-  if (left.minor !== right.minor) return left.minor - right.minor;
-  if (left.patch !== right.patch) return left.patch - right.patch;
-
-  if (left.preRelease.length === 0 && right.preRelease.length === 0) return 0;
-  if (left.preRelease.length === 0) return 1;
-  if (right.preRelease.length === 0) return -1;
-
-  const maxLength = Math.max(left.preRelease.length, right.preRelease.length);
-  for (let index = 0; index < maxLength; index += 1) {
-    const leftPart = left.preRelease[index];
-    const rightPart = right.preRelease[index];
-    if (leftPart === undefined) return -1;
-    if (rightPart === undefined) return 1;
-    const diff = compareIdentifiers(leftPart, rightPart);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
-function normalizeManifest(raw) {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Invalid update manifest.');
-  }
-
-  const version = typeof raw.version === 'string' ? raw.version.trim() : '';
-  const channel = typeof raw.channel === 'string' ? raw.channel.trim().toLowerCase() : '';
-  const url = typeof raw.url === 'string' ? raw.url.trim() : '';
-  const notes = typeof raw.notes === 'string' ? raw.notes.trim() : '';
-
-  if (!version) throw new Error('Update manifest is missing version.');
-  if (!UPDATE_CHANNELS.includes(channel)) throw new Error('Update manifest has an unsupported channel.');
-  if (!url) throw new Error('Update manifest is missing url.');
-  if (!notes) throw new Error('Update manifest is missing notes.');
-
-  const assets = Array.isArray(raw.assets)
-    ? raw.assets.map((asset) => {
-        const platform = typeof asset?.platform === 'string' ? asset.platform.trim() : '';
-        const arch = typeof asset?.arch === 'string' ? asset.arch.trim() : '';
-        const assetUrl = typeof asset?.url === 'string' ? asset.url.trim() : '';
-        const fileName = typeof asset?.file_name === 'string' ? asset.file_name.trim() : '';
-        const sha256 = typeof asset?.sha256 === 'string' ? asset.sha256.trim().toLowerCase() : '';
-        if (!platform || !arch || !assetUrl || !fileName || !/^[a-f0-9]{64}$/.test(sha256)) {
-          throw new Error('Update manifest contains an invalid asset.');
-        }
-        if (path.basename(fileName) !== fileName) {
-          throw new Error('Update manifest contains an unsafe asset file name.');
-        }
-        return {
-          platform,
-          arch,
-          url: assetUrl,
-          fileName,
-          sha256,
-          size: Number.isFinite(asset.size) && asset.size > 0 ? Number(asset.size) : undefined
-        };
-      })
-    : [];
-
-  return {
-    version,
-    channel,
-    mandatory: raw.mandatory === true,
-    pubDate: typeof raw.pub_date === 'string' ? raw.pub_date.trim() : '',
-    url,
-    title: typeof raw.title === 'string' ? raw.title.trim() : '',
-    notes,
-    assets
-  };
-}
-
-function isManifestCompatible(currentChannel, manifestChannel) {
-  if (currentChannel === 'beta') {
-    return manifestChannel === 'beta' || manifestChannel === 'release';
-  }
-  return manifestChannel === 'release';
-}
 
 class UpdateService {
   constructor(options) {
@@ -234,7 +120,8 @@ class UpdateService {
       if (!latest) {
         return { ok: false, code: 'MANIFEST_UNAVAILABLE', error: 'No compatible update manifest is available.' };
       }
-      if (!force && compareVersions(latest.version, this.appVersion) <= 0) {
+      const order = compareVersions(latest.version, this.appVersion);
+      if (order < 0 || (!force && order === 0)) {
         return { ok: false, code: 'NO_UPDATE', version: latest.version };
       }
 
@@ -338,9 +225,10 @@ class UpdateService {
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const stall = setTimeout(() => controller.abort(), Math.max(30000, this.downloadConnectTimeoutMs));
+        const { done, value } = await reader.read().finally(() => clearTimeout(stall));
         if (done) break;
-        await file.write(value);
+        await file.writeFile(value);
         hash.update(value);
         receivedBytes += value.byteLength;
         this.emitDownloadProgress({
@@ -358,7 +246,7 @@ class UpdateService {
     }
 
     const digest = hash.digest('hex');
-    if (digest !== asset.sha256) {
+    if (digest !== asset.sha256 || (asset.size && receivedBytes !== asset.size)) {
       throw new Error(`${url}: SHA-256 mismatch`);
     }
     await fs.rename(temporaryPath, targetPath);
@@ -431,10 +319,9 @@ class UpdateService {
 
   async #loadCandidateManifests() {
     const channelsToCheck = this.currentChannel === 'beta' ? ['beta', 'release'] : ['release'];
-    const results = await Promise.all(
+    const results = await Promise.allSettled(
       channelsToCheck.map(async (channel) => {
-        const text = await this.#fetchManifestText(channel);
-        const manifest = normalizeManifest(parseToml(text));
+        const manifest = await this.#fetchManifest(channel);
         if (this.forcedRemoteVersion) {
           return {
             ...manifest,
@@ -444,10 +331,14 @@ class UpdateService {
         return manifest;
       })
     );
-    return results.filter(Boolean);
+    const available = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    if (!available.length || (results[0].status === 'rejected' && !available.some(m => compareVersions(m.version,this.appVersion) > 0))) {
+      throw results[0].reason;
+    }
+    return available;
   }
 
-  async #fetchManifestText(channel) {
+  async #fetchManifest(channel) {
     const configured = this.manifestUrls[channel];
     const urls = Array.isArray(configured) ? configured : [configured];
     const failures = [];
@@ -457,13 +348,15 @@ class UpdateService {
       const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
       try {
         const response = await this.fetchImpl(url, {
-          headers: { 'cache-control': 'no-cache' },
+          headers: { 'cache-control': 'no-cache', 'accept': 'application/vnd.github.raw+json' },
           signal: controller.signal
         });
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
-        return await response.text();
+        const manifest = normalizeManifest(parseToml(await response.text()));
+        if (manifest.channel !== channel) throw Error('Update channel mismatch');
+        return manifest;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         failures.push(`${url}: ${reason}`);

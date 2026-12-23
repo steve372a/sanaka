@@ -25,6 +25,7 @@ public final class MainActivity extends Activity {
     private GuestView guest;
     private SharedPreferences store;
     private JSONObject transfer;
+    private final AppUpdates appUpdates = new AppUpdates(this, this::reply, value -> event("updateProgress",value));
     private boolean starting;
     private GpuCheck gpuCheck;
     private boolean immersive, imeVisible;
@@ -221,6 +222,9 @@ public final class MainActivity extends Activity {
             if(data.has("hostRequest")&&(remoteHost==null||!remoteHost.pending(data.getString("hostRequest"))))
                 throw new IOException("远程请求已结束");
             switch(action){
+                case "updateManifest":case "downloadUpdate":
+                    if(data.has("hostRequest"))throw new IOException("Local updates only");
+                    appUpdates.start(data);return;
                 case "physicalUsb":usb.request(data,(value,error)->runOnUiThread(()->reply(data,value,error)));return;
                 case "sealVnc":reply(data,VncListener.seal(id,data),"");return;
                 case "theme":applyWindow(data.optBoolean("consoleOpen"),data.optBoolean("dark"),Color.parseColor(data.getString("color")));break;
@@ -419,6 +423,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int status,Intent data){
         super.onActivityResult(code,status,data);
+        if(code==AppUpdates.SAVE){appUpdates.save(status==RESULT_OK && data!=null ? data.getData() : null);return;}
         if(transfer==null)return;
         if(code==SharedDocuments.IMPORT){
             JSONObject request=transfer;
@@ -561,6 +566,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed(){shell.back();}
     void closeWorkspace(){files.execute(workspace::close);}
     @Override public void onDestroy(){
+        appUpdates.close();
         if(usb!=null)usb.close();
         closeWorkspace();
         if(gpuCheck!=null)gpuCheck.cancel();

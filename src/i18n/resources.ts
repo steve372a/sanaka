@@ -576,6 +576,11 @@ export const resources = {
       templatesDescription: '管理内建模板和你导入的模板。',
       experimentalDescription: '提前试用仍在开发中的功能。',
       updateDescription: '检查和管理应用更新。',
+      mobile: {
+        general: '语言、主题、动画和核心分配。', files: '应用存储和虚拟机回收站。',
+        runtime: '新建虚拟机的核心数、内存、加速和启动顺序。', displayAudio: '控制台缩放和屏幕常亮。',
+        storage: '应用内存储', storageHint: '卸载应用会清空内部数据。请先导出重要镜像。'
+      },
       currentVersion: '当前版本',
       currentChannel: '当前通道',
       skippedVersion: '已跳过版本',
@@ -1353,6 +1358,11 @@ export const resources = {
       templatesDescription: 'Manage built-in and imported templates.',
       experimentalDescription: 'Try features that are still under development.',
       updateDescription: 'Check and manage app updates.',
+      mobile: {
+        general: 'Language, theme, motion and core allocation.', files: 'App storage and deleted machines.',
+        runtime: 'Cores, memory, acceleration and boot order for new machines.', displayAudio: 'Console scaling and screen wake lock.',
+        storage: 'App storage', storageHint: 'Uninstalling clears app data. Export important disk images first.'
+      },
       currentVersion: 'Current Version',
       currentChannel: 'Current Channel',
       skippedVersion: 'Skipped Version',

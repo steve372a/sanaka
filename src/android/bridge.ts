@@ -7,6 +7,7 @@ import { parseSakaContent, serializeSakaMachine } from '../lib/saka';
 import { androidDefaults, diskEntry, draftId, native, notice, storedObject } from './platform';
 import { command, runtime } from './runtime';
 import { remoteMachine } from './remoteMachine';
+import { createMobileUpdater } from './updater';
 import type { PrepareManagedDiskRequest, ConvertDiskImageRequest, ResizeDiskImageRequest } from '../types/electron';
 
 const storage = window.SanakaNative!;
@@ -108,7 +109,7 @@ const api = {
     load: async () => loadSettings(),
     save: async (settings: unknown) => save('settings', JSON.stringify(settings))
   },
-  updater: { getCurrentInfo: async () => ({ currentVersion: version }), onUpdateAvailable: () => () => {} },
+  updater: createMobileUpdater(version, native, storage),
   recents: {
     list: async () => list(),
     push: async (entry: RecentEntry) => setList([entry, ...list().filter(item => item.path !== entry.path)]),

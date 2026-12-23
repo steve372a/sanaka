@@ -98,6 +98,21 @@ def build():
     cores = [arm / ('lib' + name + '.so') for name in sorted(systems)]
     extra = [] if emulator else [arm / 'dx/libdxvk_d3d9.so', arm / 'dx/libsanaka-gpu-check.so',
                                  arm / 'gl/libsanakagl.so', arm / 'gl/libsanaka-renderer-probe.so']
+    if '--release-090' in sys.argv:
+        if emulator or '--reuse-native' not in sys.argv:
+            raise ValueError('Release 0.9.0 requires the verified ARM64 native cache')
+        pins = json.loads((src / 'native-0.9.0.json').read_text())
+        overrides = Path(os.environ['SANAKA_RELEASE_NATIVE'])
+        def pinned(file):
+            if file.name not in pins:
+                return file
+            candidate = overrides / file.name
+            if hashlib.sha256(candidate.read_bytes()).hexdigest() != pins[file.name]:
+                raise ValueError('Wrong 0.9.0 native library: ' + file.name)
+            return candidate
+        cores, extra = list(map(pinned, cores)), list(map(pinned, extra))
+        if not (out / 'debug.keystore').exists():
+            raise ValueError('Cannot create a new signing identity for an upgrade')
     if not emulator and os.environ.get('SANAKA_EXPERIMENTAL_D3D11') == '1':
         extra.append(arm / 'dx/libdxvk_d3d11.so')
     for d in (out / 'res/drawable-xxxhdpi', assets / 'bios', native, cache):
@@ -224,6 +239,10 @@ def build():
     apk = out / ('Sanaka-emulator.apk' if emulator else 'Sanaka-arm64.apk')
     run(*signer, 'sign', '--ks', key, '--ks-pass', 'pass:android', '--out', apk, 'aligned.apk')
     run(*signer, 'verify', '--verbose', apk)
+    if '--release-090' in sys.argv:
+        cert = subprocess.check_output([*signer, 'verify', '--print-certs', apk], text=True)
+        if 'SHA-256 digest: 16fde06b84c90adc1768a597bc88c42efe6b2f5138036e04bf29aed2804721ba' not in cert:
+            raise ValueError('Unexpected Android signing identity')
     run(tools / 'zipalign', '-c', '-P', '16', '4', apk)
     with zipfile.ZipFile(apk) as package:
         page = package.read('assets/web/android.html')

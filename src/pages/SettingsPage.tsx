@@ -15,6 +15,7 @@ import { isWebMode as isSanakaWebMode, showWebModificationNotice } from '../lib/
 import { AndroidTrash, AndroidDefaults } from '../android/Controls';
 import { notice } from '../android/platform';
 import type { UpdateDownloadProgress } from '../types/electron';
+import { version, developmentBuild } from '../../package.json';
 
 // Settings Icons
 const GlobeIcon = () => (
@@ -218,7 +219,8 @@ function SettingsDrawerSection({
 export function SettingsPage() {
   const { appMeta, settings, persistSettings, setTheme, setReduceMotion, importTemplateFromDialog, templates, updateTemplateCatalog, updateCurrentInfo, checkForUpdates, runtimeEnvironment } = useAppStore();
   const t = useT();
-  const isWebMode = typeof window !== 'undefined' && window.location.protocol !== 'file:';
+  const mobile = Boolean(window.SanakaNative);
+  const isWebMode = !mobile && window.location.protocol !== 'file:';
   const [params, setParams] = useSearchParams();
   const initialTab = params.get('tab');
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(tabs.includes(initialTab as (typeof tabs)[number]) ? (initialTab as (typeof tabs)[number]) : 'general');
@@ -299,6 +301,8 @@ export function SettingsPage() {
       const result = await downloadLatest({ force: forceUpdateDownload });
       if (result.ok) {
         setCheckMessage(t('settings.updateDownloaded', { path: result.path || result.fileName || '' }));
+      } else if (result.code === 'CANCELLED') {
+        setCheckMessage(null);
       } else if (result.code === 'NO_UPDATE') {
         setCheckMessage(t('settings.alreadyLatest'));
       } else if (result.code === 'ASSET_UNAVAILABLE') {
@@ -385,21 +389,17 @@ export function SettingsPage() {
       </div>
 
       <div className="settings-drawer-list">
-        {tabs.filter(tab => !window.SanakaNative || ['general','runtime','displayAudio','templates'].includes(tab)).map((tab) => {
+        {tabs.map((tab) => {
           const active = activeTab === tab;
-          const mobile = window.SanakaNative && ({
-            general: ['通用', '语言、主题、动画和核心分配'],
-            runtime: ['新建虚拟机', '默认核心数、内存、加速和启动顺序'],
-            displayAudio: ['控制台', '默认缩放和屏幕常亮'],
-            templates: ['系统模板', '导入、启用或调整创建页的模板顺序']
-          } as Record<string, string[]>)[tab];
+          const description = mobile && ['general','files','runtime','displayAudio'].includes(tab)
+            ? `settings.mobile.${tab}` : `settings.${tab}Description`;
           const openSection = () => {
             setActiveTab(tab);
             setParams({ tab }, { replace: !!window.SanakaNative });
           };
 
           return (
-            <SettingsDrawerSection key={tab} active={active} title={mobile?.[0] ?? t(`settings.tabs.${tab}`)} description={mobile?.[1] ?? t(`settings.${tab === 'displayAudio' ? 'displayAudio' : tab}Description`)} onOpen={openSection}>
+            <SettingsDrawerSection key={tab} active={active} title={t(`settings.tabs.${tab}`)} description={t(description)} onOpen={openSection}>
               {tab === 'general' ? (
                 <SectionCard title={t('settings.tabs.general')} description={t('settings.generalDescription')} icon={<GlobeIcon />}>
               <MaterialSelectField label={t('settings.language')} value={settings.language} options={languageOptions} onChange={(nextValue) => void patchSettings({ language: nextValue })} />
@@ -464,7 +464,12 @@ export function SettingsPage() {
                 </SectionCard>
               ) : null}
 
-              {tab === 'files' ? (
+              {mobile && tab === 'files' && <SectionCard title={t('settings.tabs.files')} icon={<FolderIcon />}>
+                <div className="field"><span className="field__label">{t('settings.savePath')}</span>
+                  <strong>{t('settings.mobile.storage')}</strong><small>{t('settings.mobile.storageHint')}</small></div>
+                <AndroidTrash />
+              </SectionCard>}
+              {!mobile && tab === 'files' ? (
                 <SectionCard title={t('settings.tabs.files')} description={t('settings.filesDescription')} icon={<FolderIcon />}>
                   <label className="field">
                     <span className="field__label">{t('settings.savePath')}</span>
@@ -611,7 +616,7 @@ export function SettingsPage() {
                         ['protocolInspector', 'experimentalInspector', 'experimentalInspectorDescription'],
                         ['webMode', 'experimentalWebMode', 'experimentalWebModeDescription'],
                         ['rawQemuValues', 'experimentalRawQemuValues', 'experimentalRawQemuValuesDescription']
-                      ] as const).map(([key, labelKey, descriptionKey]) => {
+                      ] as const).filter(([key]) => !mobile || key === 'rawQemuValues').map(([key, labelKey, descriptionKey]) => {
                         const enabled = settings.experimental[key];
                         return (
                           <label className={enabled ? 'experimental-option experimental-option--enabled' : 'experimental-option'} key={key}>
@@ -642,7 +647,8 @@ export function SettingsPage() {
                       <span className="update-settings__icon" aria-hidden="true"><DownloadIcon /></span>
                       <div className="update-settings__version">
                         <span>{t('settings.currentVersion')}</span>
-                        <strong>{updateCurrentInfo?.currentVersion || '0.0.1'}</strong>
+                        <strong>{updateCurrentInfo?.currentVersion || appMeta?.version || version}</strong>
+                        <small className="sanaka-build">（{mobile ? developmentBuild.android : developmentBuild.desktop}）</small>
                       </div>
                     </div>
                     <dl className="update-settings__details">
@@ -693,7 +699,6 @@ export function SettingsPage() {
           );
         })}
       </div>
-      {window.SanakaNative && <AndroidTrash />}
       {!window.SanakaNative && <QemuExternalDirDialog
         open={qemuExternalDirDialogOpen}
         initialPath={settings.qemu.externalDir}

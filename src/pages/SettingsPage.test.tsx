@@ -275,6 +275,18 @@ describe('SettingsPage', () => {
     }
   });
 
+  it('keeps all seven sections and Android download controls on the HTTPS app origin', async () => {
+    window.SanakaNative = {read:()=>'',write:()=>true,post:vi.fn(),mac:()=>''};
+    try {
+      renderSettings('/settings?tab=update');
+      expect(await screen.findByRole('button',{name:'检查更新'})).toBeInTheDocument();
+      expect(document.querySelectorAll('.settings-drawer__trigger')).toHaveLength(7);
+      expect(screen.getByText(/v181-A-Media2-VNC24/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button',{name:'更新新版本'}));
+      expect(window.electronAPI.updater.downloadLatest).toHaveBeenCalledWith({force:false});
+    } finally { delete window.SanakaNative; }
+  });
+
   it('hides package download controls in web mode', async () => {
     const originalLocation = window.location;
     Object.defineProperty(window, 'location', {

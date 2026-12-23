@@ -16,7 +16,8 @@ async function desktopUpdate(directory, repository, tag = `v${version}`) {
   const ref = encodeURIComponent(tag).replaceAll('(', '%28').replaceAll(')', '%29');
   const assets = [];
   for (const [platform, arch, ext] of [
-    ['win32','x64','exe'], ['darwin','arm64','dmg'], ['linux','x64','deb'], ['linux','arm64','deb']
+    ['win32','x64','exe'], ['darwin','arm64','dmg'], ['linux','x64','deb'], ['linux','arm64','deb'],
+    ['android','arm64','apk']
   ]) {
     const name = buildArtifactFileName({platform, arch, ext, version});
     const file = path.join(directory, name);
@@ -28,7 +29,9 @@ async function desktopUpdate(directory, repository, tag = `v${version}`) {
   }
   const channel = detectUpdateChannel(version);
   const content = stringify({version, channel, mandatory:false, pub_date:new Date().toISOString().slice(0,10),
-    url:`${base}/tag/${ref}`, title:`Sanaka ${version}`, notes:`Sanaka ${version} 的更新说明见发布页。`, assets});
+    url:`${base}/tag/${ref}`, title:`Sanaka ${version}`, notes:version === '0.9.0-beta'
+      ? '新增 Android ARM64 版、Sanaka BIOS 和 UEFI、Remote 共享、镜像分区管理及运行实况。\n改进双浏览器观看同一虚拟机时的残影恢复（#8）。请先关闭虚拟机并备份重要数据。'
+      : `Sanaka ${version} 的更新说明见发布页。`, assets});
   normalizeManifest(parse(content));
   return {name:`${channel}.toml`, content};
 }

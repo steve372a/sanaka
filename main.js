@@ -1112,8 +1112,11 @@ const ipcHandlers = {
     return readEffectiveSettings();
   },
   async saveSettings(_event, settings) {
+    // A window with stale preferences must not undo a version skipped in another window.
+    const stored = await readJsonFile(SETTINGS_FILE, null);
     const effective = {
       ...(settings || {}),
+      updates: stored?.updates ?? settings?.updates,
       qemu: {
         externalDir: typeof settings?.qemu?.externalDir === 'string' ? settings.qemu.externalDir.trim() : ''
       },

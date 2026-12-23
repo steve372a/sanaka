@@ -271,7 +271,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Verify desktop installers and prepare release
+    name: Verify five installers and prepare release
     needs:
       - build-windows-x64
       - build-macos-aarch64
@@ -295,7 +295,17 @@ jobs:
           cache: npm
       - run: npm ci --omit=dev --ignore-scripts
 
-      - name: Prepare desktop update manifest
+      - name: Retrieve signed Android installer and guest tools from release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$(node -p "require('./package.json').version")"
+          apk="$(node build/artifact-names.js file android arm64 apk)"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release-artifacts -p "$apk" -p sanaka-tools.iso -p setup.exe
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg tag "$tag" --arg apk "$apk" '.[] | select(.tag_name == $tag) | .assets[] | select(.name == $apk or .name == "sanaka-tools.iso" or .name == "setup.exe") | (.digest | sub("^sha256:";"")) + "  " + .name' > "$RUNNER_TEMP/inputs.sha256"
+          test "$(wc -l < "$RUNNER_TEMP/inputs.sha256")" -eq 3
+          (cd release-artifacts && sha256sum --check "$RUNNER_TEMP/inputs.sha256")
+      - name: Prepare update manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -327,13 +337,11 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
-          release_args=(--repo "$GITHUB_REPOSITORY" --title "Sanaka - $version")
+          release_args=(--repo "$GITHUB_REPOSITORY" --title "Sanaka $version")
           if [[ "$version" == *-* ]]; then
             release_args+=(--prerelease)
           fi
 
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release-artifacts/* "${release_args[@]}" --draft --notes-file "docs/releases/$version.md"
-          fi
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
+          gh release edit "$GITHUB_REF_NAME" "${release_args[@]}" --notes-file "docs/releases/$version.md"
+          gh release upload "$GITHUB_REF_NAME" release-artifacts/sanaka-*.exe release-artifacts/*.dmg release-artifacts/*.deb release-artifacts/*.toml release-artifacts/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

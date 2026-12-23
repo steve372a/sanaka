@@ -43,18 +43,30 @@ describe('UpdateService helpers', () => {
 });
 
 describe('UpdateService', () => {
-  it('uses repository raw manifests with a ghproxy fallback', () => {
+  it('ignores a broken optional channel and invalid TOML on the first endpoint', async () => {
+    const service = new UpdateService({appVersion:'0.9.0-beta', loadSettings:async()=>({}), emitToRenderer:vi.fn(),
+      manifestUrls:{beta:['bad','valid'],release:'offline'}, fetchImpl:async url => ({ok:url!=='offline',text:async()=>url==='valid'
+        ? 'version="0.9.1-beta"\nchannel="beta"\nurl="https://example.com"\nnotes="ok"' : '<html>'})});
+    expect(await service.checkForUpdates()).toMatchObject({hasUpdate:true,latest:{version:'0.9.1-beta'}});
+  });
+
+  it('does not offer a downgrade when a user requests a new copy', async () => {
+    const service = new UpdateService({appVersion:'0.9.0',loadSettings:async()=>({}),fetchImpl:async()=>({ok:true,
+      text:async()=> 'version="0.0.1"\nchannel="release"\nurl="https://example.com"\nnotes="old"'})});
+    expect(await service.downloadLatest({force:true})).toMatchObject({code:'NO_UPDATE'});
+  });
+  it('only obtains update metadata from the GitHub repository', () => {
     expect(DEFAULT_MANIFEST_URLS.beta).toEqual([
       'https://raw.githubusercontent.com/steve372a/sanaka/main/updates/beta.toml',
-      'https://ghproxy.net/https://raw.githubusercontent.com/steve372a/sanaka/main/updates/beta.toml'
+      'https://api.github.com/repos/steve372a/sanaka/contents/updates/beta.toml?ref=main'
     ]);
     expect(DEFAULT_MANIFEST_URLS.release).toEqual([
       'https://raw.githubusercontent.com/steve372a/sanaka/main/updates/release.toml',
-      'https://ghproxy.net/https://raw.githubusercontent.com/steve372a/sanaka/main/updates/release.toml'
+      'https://api.github.com/repos/steve372a/sanaka/contents/updates/release.toml?ref=main'
     ]);
   });
 
-  it('falls back to ghproxy when GitHub exceeds the request timeout', async () => {
+  it('falls back to the contents API when GitHub raw exceeds the request timeout', async () => {
     const fetchImpl = vi.fn((url, options = {}) => {
       if (url.startsWith('https://raw.githubusercontent.com/')) {
         return new Promise((_resolve, reject) => {
@@ -86,7 +98,7 @@ describe('UpdateService', () => {
     expect(fetchImpl.mock.calls[1][0]).toBe(DEFAULT_MANIFEST_URLS.release[1]);
   });
 
-  it('falls back to ghproxy when GitHub returns an HTTP error', async () => {
+  it('falls back to the contents API when GitHub raw returns an HTTP error', async () => {
     const fetchImpl = vi.fn(async (url) => url.startsWith('https://raw.githubusercontent.com/')
       ? { ok: false, status: 503, text: async () => '' }
       : {

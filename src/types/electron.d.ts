@@ -708,7 +708,7 @@ export interface UpdateDownloadProgress {
 
 export interface UpdateDownloadResult {
   ok: boolean;
-  code?: 'NO_UPDATE' | 'MANIFEST_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'DOWNLOAD_DIRECTORY_UNAVAILABLE' | 'DOWNLOAD_FAILED';
+  code?: 'NO_UPDATE' | 'MANIFEST_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'DOWNLOAD_DIRECTORY_UNAVAILABLE' | 'DOWNLOAD_FAILED' | 'CANCELLED';
   version?: string;
   fileName?: string;
   path?: string;

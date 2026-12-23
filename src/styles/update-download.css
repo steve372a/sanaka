@@ -101,6 +101,11 @@
   transition: width 0.18s linear;
 }
 
+.sanaka-build { display:block; font-size:.78rem; font-weight:400; color:var(--muted); overflow-wrap:anywhere; margin-top:4px; }
+.platform-android .update-settings__details {display:grid;grid-template-columns:1fr;gap:8px}
+.platform-android .update-reminder__footer {flex-wrap:wrap;gap:8px}
+.platform-android .update-settings__message {overflow-wrap:anywhere}
+.platform-android .update-settings__version {min-width:0}
 .update-settings__actions {
   gap: 10px;
 }

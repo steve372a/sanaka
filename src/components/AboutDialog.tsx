@@ -1,4 +1,4 @@
-import { version } from '../../package.json';
+import { version, developmentBuild } from '../../package.json';
 import { useT } from '../hooks/useT';
 import { usePresence } from '../hooks/usePresence';
 import { useAppStore } from '../store/AppStore';
@@ -46,7 +46,9 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
           <h2 id="about-title" className="about-dialog__title">{t('app.about')}</h2>
           <p className="about-dialog__description">{t('app.aboutDescription')}</p>
           <p className="about-dialog__footer">{t('app.aboutFooter')}</p>
-          <p className="about-dialog__version">{appMeta?.version ?? version}</p>
+          <p className="about-dialog__version">{appMeta?.version ?? version}
+            <small className="sanaka-build">（{window.SanakaNative ? developmentBuild.android : developmentBuild.desktop}）</small>
+          </p>
           <a
             href="https://github.com/steve372a/sanaka"
             className="about-dialog__link"

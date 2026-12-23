@@ -1,0 +1,5 @@
+{
+  "libqemu-system-i386.so": "c7a5619d94235f0fc33924f07fe103e884944990a534684d6b3bb254daa18076",
+  "libqemu-system-x86_64.so": "554c33d8aebe6d5bec9a551fbd8e550ae8a2166f05807650fd108ad16eb9e018",
+  "libsanakagl.so": "bfee47623ca2ba9288a8a7b480c03dc60e2601733d7f772fdb2416906077cac6"
+}
