@@ -39,6 +39,7 @@ export interface WebFileListing {
 }
 
 export interface SanakaWebApi {
+  onDisplayViewers?: (port: number, callback: (count: number) => void) => () => void;
   isWebMode: true;
   files: {
     list: (machineRef: string, directory?: string) => Promise<WebFileListing>;
@@ -445,6 +446,8 @@ export interface StopMachineResult {
 }
 
 export interface ChangeMediaRequest {
+  op?: 'list'|'add'|'mount'|'eject'|'remove';
+  slot?: string;
   machineId: string;
   isoPath: string;
   drive?: 'cdrom' | 'floppy';
@@ -603,7 +606,7 @@ export interface ElectronApi {
     forceStopMachine: (machineId: string) => Promise<StopMachineResult>;
     snapshot?: (payload: SnapshotRequest) => Promise<SnapshotResult>;
     resetMachine: (payload: ResetMachineRequest) => Promise<StopMachineResult>;
-    changeMedia: (payload: ChangeMediaRequest) => Promise<StopMachineResult>;
+    changeMedia: (payload: ChangeMediaRequest) => Promise<StopMachineResult & {drives?:Array<{slot:string;name:string}>}>;
     mountBundledTestNetIso?: (machineId: string) => Promise<StopMachineResult>;
     mountSanakaToolsIso?: (machineId: string) => Promise<StopMachineResult>;
     mountSanakaToolsLinuxIso?: (machineId: string) => Promise<StopMachineResult>;

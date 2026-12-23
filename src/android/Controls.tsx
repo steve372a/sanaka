@@ -1,3 +1,5 @@
+import { LiveStats, LiveStatsToggle } from '../components/LiveStats';
+import { OpticalPanel } from '../components/OpticalPanel';
 import { SharePanel } from '../components/SharePanel';
 import { UsbPanel } from '../components/usb/UsbPanel';
 import { BootHelp } from '../components/BootHelp';
@@ -118,9 +120,11 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
   const t = useT();
   const [sharing,setSharing]=useState(false);
   const [usbOpen,setUsbOpen]=useState(false);
+  const [liveStats, setLiveStats] = useState(false);
   const [performanceOpen,setPerformanceOpen]=useState(false);
   const [snapshots, setSnapshots] = useState(false);
-  const {draft, transition} = useAppStore();
+  const [optical,setOptical]=useState(false);
+  const {draft, transition, settings} = useAppStore();
   const id = remote?.id ?? draft?.machine.id;
   const isRemote = !!remote;
   const [bootDialog, setBootDialog] = useState(false);
@@ -193,7 +197,7 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
     back();
     if (value.startsWith('启动失败')) setTimeout(() => notice('启动失败，请检查镜像和 CPU 设置。'), 150);
   });
-  useEvent('back', (_, e) => {e.preventDefault(); if (sharing || snapshots || performanceOpen) return; if (menu) show(''); else back();});
+  useEvent('back', (_, e) => {e.preventDefault(); if (sharing || optical || snapshots || performanceOpen) return; if (menu) show(''); else back();});
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(''), 2300);
@@ -207,13 +211,13 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
       const overlay=r?[r.left-x,r.top-y,r.right-x,r.bottom-y]:undefined;
       if (!width || !height) return;
       void native('viewport', { overlay, id, remote:isRemote, inputMode, cursorStyle, edgeToEdgeGuest, x, y, w:width, h:height, screen:innerWidth, mode, keepAwake:defaults.keepAwake,
-        hidden:!isRemote && transition.active, menu:!!menu || !!biosTarget || sharing || usbOpen || snapshots || performanceOpen || bootDialog }).catch(()=>setMessage('无法显示控制台'));
+        hidden:!isRemote && transition.active, menu:!!menu || !!biosTarget || sharing || optical || usbOpen || snapshots || performanceOpen || bootDialog }).catch(()=>setMessage('无法显示控制台'));
     };
     const observer = new ResizeObserver(place);
     if(handle.current)observer.observe(handle.current);
     observer.observe(node); window.addEventListener('resize', place); place();
     return () => { observer.disconnect(); window.removeEventListener('resize',place); };
-  }, [menu, biosTarget, sharing, usbOpen, snapshots, performanceOpen, bootDialog, failure, transition.active, id, defaults, tools, wide, ime, inputMode, isRemote, cursorStyle, edgeToEdgeGuest, mode]);
+  }, [menu, biosTarget, sharing, optical, usbOpen, snapshots, performanceOpen, bootDialog, failure, transition.active, id, defaults, tools, wide, ime, inputMode, isRemote, cursorStyle, edgeToEdgeGuest, mode]);
   useEffect(() => {
     document.documentElement.classList.add('android-view');
     if(isRemote)document.documentElement.classList.add('android-remote');
@@ -255,6 +259,7 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
   const arrow = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"><path d="m6 9 6 6 6-6"/></svg>;
   return <div className="page page--console android-console" data-folded={folded} data-wide={wide} data-tools={tools}>
     <BiosConfirm target={biosTarget} close={()=>setBiosTarget(null)} restart={key=>remote?link('bios',{id,key}):native('bootMenu',{id,key})}/>
+    {optical && !remote && id && <OpticalPanel key={id} id={id} close={()=>setOptical(false)}/>}
     {sharing && id && <SharePanel remote={isRemote} id={id} close={()=>setSharing(false)}/>}
     {!remote && id && <UsbPanel key={id} id={id} title={draft?.machine.title||id} open={usbOpen} setOpen={setUsbOpen}/>}
     {performanceOpen && !remote && id && <Sheet close={()=>setPerformanceOpen(false)}>
@@ -262,7 +267,9 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
     </Sheet>}
     {snapshots && id && <Snapshots key={id} machineId={id} close={() => setSnapshots(false)}
       request={remote ? ({operation,tag})=>link('snapshot',{id,operation,tag}) : undefined} />}
-    <div ref={ref} className="console-viewport" />
+    <div ref={ref} className="console-viewport">
+      <LiveStats open={liveStats} remoteId={remote?.id}/>
+    </div>
     <BootHelp failure={failure} onDialog={setBootDialog}/>
     {menu && <div className="android-dismiss" onClick={()=>show('')} />}
     {wide && !tools && !ime && <div ref={handle} className="android-console-handle">
@@ -292,12 +299,14 @@ export function AndroidConsole({ remote }: { remote?: RemoteConsole }) {
         {!isRemote && menu==='光盘' && <>
           {item('选择光盘镜像…',()=>void action('changeDisc'))}
           {item('弹出光盘',()=>void action('ejectDisc'))}
+          {item(settings.language==='zh-CN'?'高级光驱设置':'Advanced optical drives',()=>{show('');setOptical(true);})}
           {item('安装 Sanaka 增强功能程序',()=>show('增强工具'))}
           <div className="android-menu-info">仅本次运行有效，重启虚拟机可从新光盘引导。</div>
         </>}
         {menu==='更多' && <>
           <div className="android-menu-info"><InfoCircleIcon /><span>{display} · {zoom || names[mode]}</span></div>
           <button className="console-dropdown__item" role="menuitem" aria-haspopup="menu" onClick={()=>show('视图设置')}>视图设置<span aria-hidden="true">›</span></button>
+          <LiveStatsToggle checked={liveStats} toggle={()=>{show('');setLiveStats(v=>!v);}}/>
           {!remote && id && item('虚拟机性能设置',()=>{show('');setPerformanceOpen(true);})}
           {!remote && id && item('USB 设备',()=>{show('');setUsbOpen(true);})}
           <div className="android-input-label">输入模式</div>

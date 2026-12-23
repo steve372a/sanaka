@@ -226,10 +226,12 @@ def apply_mainline_tcg(folder):
     # file-posix.c is already staged by boot-experiment.patch. Keep the
     # Android I/O policy local to these two engines, never qemu-img or desktop.
     disk = 'block/file-posix.c'
+    metadata = 'block/qcow2.c'
+    shutil.copyfile(arm / 'qemu' / metadata, workspace / 'src' / metadata)
     patch = (here / 'boot-io.patch').read_bytes().replace(b'\r\n', b'\n')
     subprocess.run([msys / 'usr/bin/patch.exe', '-p1', '--batch', '--fuzz=0', '--forward'],
                    input=patch, check=True, cwd=workspace / 'src')
-    return {'accel/tcg/cputlb.c', controller, disk}
+    return {'accel/tcg/cputlb.c', controller, disk, metadata}
 
 
 def build_mainline():

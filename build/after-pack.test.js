@@ -40,5 +40,6 @@ describe('Windows afterPack QEMU embedding', () => {
     expect(fs.readFileSync(path.join(root, 'licenses', 'QEMU.txt'), 'utf8')).toBe('license');
     expect(fs.readFileSync(path.join(root, 'vmvga', 'qemu-system-x86_64.exe'), 'utf8')).toBe('svga');
     expect(fs.readFileSync(path.join(root, 'bin', 'qemu-system-x86_64.exe'), 'utf8')).toBe('binary');
+    expect(fs.readFileSync(path.join(root, 'bin', 'sanaka-usb.exe'), 'utf8')).toBe('binary');
   });
 });

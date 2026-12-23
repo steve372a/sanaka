@@ -8,6 +8,7 @@ import java.io.*;
 /** Keep draining QEMU even while the Android mixer is blocked or changing devices. */
 final class GuestAudio {
     private static final int RATE=48000, FRAME=4, CHUNK=RATE*FRAME/100; // 10 ms, stereo S16LE
+    final RemotePcm remote=new RemotePcm();
     private final File fifo;
     private final FileDescriptor fd;
     private final byte[] queue=new byte[CHUNK*24];
@@ -57,21 +58,27 @@ final class GuestAudio {
                     int n=Os.read(fd,bytes,0,bytes.length);
                     int offset=Math.min(skip,n);
                     skip-=offset;
-                    if(n>offset)offer(bytes,offset,n-offset);
+                    if(n>offset){
+                        offer(bytes,offset,n-offset);
+                        remote.offer(bytes,offset,n-offset);
+                    }
                 }catch(ErrnoException ex){
                     if(ex.errno!=OsConstants.EAGAIN && ex.errno!=OsConstants.EINTR)throw ex;
                 }
             }
         }catch(Exception ex){Log.w("Sanaka","PCM stream stopped",ex);}
         finally{
+            remote.close();
             try{Os.close(fd);}catch(ErrnoException ignored){}
             synchronized(this){closed=true;notifyAll();}
         }
     }
-    private synchronized int take(byte[] out,int minimum)throws InterruptedException {
+    private synchronized int take(byte[] out,boolean prime)throws InterruptedException {
         while(!closed && size<FRAME)wait();
-        // Bound startup latency even if the sound is shorter than the prebuffer.
-        long end=android.os.SystemClock.elapsedRealtime()+65;
+        // Coalesce partial FIFO reads. After priming, allow at most one extra
+        // half-chunk so a short effect or the tail of a stream is never stranded.
+        int minimum=prime?out.length:CHUNK;
+        long end=android.os.SystemClock.elapsedRealtime()+(prime?65:5);
         while(!closed && size<minimum){
             long remaining=end-android.os.SystemClock.elapsedRealtime();
             if(remaining<=0)break;
@@ -107,9 +114,11 @@ final class GuestAudio {
             try {
                 // Build the mixer route during boot, off the PCM reader and VM threads.
                 track=openTrack();
+                int floor=track.getBufferSizeInFrames();
+                long stableSince=android.os.SystemClock.elapsedRealtime();
                 boolean prime=true;
                 while(!closed){
-                    int n=take(buffer,prime?buffer.length:FRAME);
+                    int n=take(buffer,prime);
                     if(n==0)break;
                     if(prime && n<buffer.length){
                         java.util.Arrays.fill(buffer,n,buffer.length,(byte)0);
@@ -121,10 +130,11 @@ final class GuestAudio {
                     while(offset<n && !closed){
                         int written=track.write(buffer,offset,n-offset,AudioTrack.WRITE_NON_BLOCKING);
                         if(written<0)throw new IOException("AudioTrack write "+written);
-                        if(track.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING)track.play();
+                        if(offset==0 && track.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING)track.play();
                         if(written==0){
                             if(android.os.SystemClock.elapsedRealtime()-lastWrite>300)throw new IOException("Mixer stalled");
-                            Thread.sleep(3);
+                            int queuedMs=(n-offset)*1000/(RATE*FRAME);
+                            Thread.sleep(Math.max(2,Math.min(8,queuedMs)));
                             continue;
                         }
                         lastWrite=android.os.SystemClock.elapsedRealtime();
@@ -133,9 +143,15 @@ final class GuestAudio {
                     retries=0;
                     int count=track.getUnderrunCount();
                     if(count>underruns){
+                        stableSince=android.os.SystemClock.elapsedRealtime();
                         underruns=count;
                         int frames=track.getBufferSizeInFrames()+CHUNK/FRAME;
                         track.setBufferSizeInFrames(Math.min(frames,track.getBufferCapacityInFrames()));
+                    }else if(android.os.SystemClock.elapsedRealtime()-stableSince>=15000){
+                        // Recover 10 ms of latency at a time after sustained stable playback.
+                        int current=track.getBufferSizeInFrames();
+                        if(current>floor)track.setBufferSizeInFrames(Math.max(floor,current-CHUNK/FRAME));
+                        stableSince=android.os.SystemClock.elapsedRealtime();
                     }
                 }
             }catch(InterruptedException interrupted){return;}
@@ -150,5 +166,5 @@ final class GuestAudio {
             if(!closed)android.os.SystemClock.sleep(Math.min(500,40L*retries));
         }
     }
-    synchronized void close(){closed=true;notifyAll();fifo.delete();}
+    synchronized void close(){closed=true;notifyAll();remote.close();fifo.delete();}
 }

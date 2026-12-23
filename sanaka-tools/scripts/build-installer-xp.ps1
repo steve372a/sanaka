@@ -70,6 +70,8 @@ if (!$?) { throw 'Aero build failed' }
 & (Join-Path $ScriptDir 'build-files.ps1')
 Write-Host "[3/3] Building setup.exe ..."
 
+& python (Join-Path $ScriptDir 'prepare-directx.py')
+if ($LASTEXITCODE -ne 0) { throw 'Could not prepare DirectX' }
 & $makensis /INPUTCHARSET UTF8 $NsiFile
 if ($LASTEXITCODE -ne 0) {
     Write-Error "[ERROR] Installer build failed (exit $LASTEXITCODE)"

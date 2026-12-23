@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sanakaprix.sanaka"
-    android:versionCode="28" android:versionName="0.9.0-beta">
+    android:versionCode="39" android:versionName="0.9.0-beta">
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

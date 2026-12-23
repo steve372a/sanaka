@@ -26,9 +26,26 @@ final class GuestView extends View {
     private DataOutputStream deferred;
     private Bitmap frame;
     private int width, height;
-    private java.nio.ByteBuffer fullFrame;
+    private volatile long updates;
+    String displayStats(){
+        synchronized(frameLock){return "["+updates+","+width+","+height+"]";}
+    }
+    // QEMU's native little-endian BGRX avoids quantization on local displays.
+    // Preserve the two-byte format for network tunnels.
+    private static final byte[] BGRX={0,0,0,0,32,24,0,1,0,-1,0,-1,0,-1,16,8,0,0,0,0};
+    private static final byte[] RGB565={0,0,0,0,16,16,0,1,0,31,0,63,0,31,11,5,0,0,0,0};
+    private int pixelBytes;
+    // Do not hold frameLock while waiting for the socket.
+    private java.nio.ByteBuffer payload;
+    private final int[] regions=new int[4*256];
+    private int regionCount, pendingBytes;
+    private static native boolean copyRegions(Bitmap target,byte[] data,int[] bounds,int count);
+    private static boolean loadDisplay(){
+        try{System.loadLibrary("sanaka-display");return true;}
+        catch(UnsatisfiedLinkError|SecurityException unavailable){return false;}
+    }
+    private boolean nativeCopy=loadDisplay();
     private int[] pixels = new int[0];
-    private byte[] scan = new byte[0];
     private int lastX, lastY;
     private float cursorX,cursorY;
     private boolean mouse=true,moved,secondTap;
@@ -102,6 +119,7 @@ final class GuestView extends View {
                     socket=local;
                     if (closed) break;
                     local.connect(new LocalSocketAddress(path.toString(),LocalSocketAddress.Namespace.FILESYSTEM));
+                    DeviceStats.connected(local);
                     display(new BufferedInputStream(local.getInputStream(),65536),local.getOutputStream());
                 } catch(IOException ex) {
                     if (!closed && VmService.vm!=null && path.exists()) status("正在重连 · "+ex.getMessage());
@@ -198,20 +216,21 @@ final class GuestView extends View {
         byte[] version=new byte[12]; in.readFully(version);
         if(!"RFB 003.008\n".equals(new String(version,"US-ASCII"))) throw new IOException("RFB 版本不兼容");
         out.write(version);
-        boolean local=false;
-        for(int n=in.readUnsignedByte();n>0;n--) if(in.readUnsignedByte()==1) local=true;
-        if(!local) throw new IOException("显示器握手失败");
+        boolean supported=false;
+        for(int n=in.readUnsignedByte();n>0;n--) if(in.readUnsignedByte()==1) supported=true;
+        if(!supported) throw new IOException("显示器握手失败");
         out.writeByte(1);
         if(in.readInt()!=0) throw new IOException("显示器拒绝连接");
         out.writeByte(1);
+        pixelBytes=local?4:2;
         resize(in.readUnsignedShort(),in.readUnsignedShort());
         in.readFully(new byte[16]);
         discard(in,in.readInt());
-        out.write(new byte[]{0,0,0,0,16,16,0,1,0,31,0,63,0,31,11,5,0,0,0,0});
+        out.write(local?BGRX:RGB565);
         out.writeInt(0x02000003);
         out.writeInt(0);
         out.writeInt(-223);
-        out.writeInt(-314); // QEMU alpha cursor, independent of the RGB565 framebuffer
+        out.writeInt(-314); // QEMU alpha cursor has its own pixel format
     }
 
     private void discard(DataInputStream in,int n) throws IOException {
@@ -227,11 +246,54 @@ final class GuestView extends View {
             cursorY=height>0?Math.min(h-1,cursorY*h/height):h/2f;
             lastX=Math.round(cursorX);lastY=Math.round(cursorY);
             width=w; height=h;
-            frame=Bitmap.createBitmap(w,h,Bitmap.Config.RGB_565);
-            fullFrame=null;
-            pixels=new int[w*32]; scan=new byte[w*64];
+            frame=Bitmap.createBitmap(w,h,local?Bitmap.Config.ARGB_8888:Bitmap.Config.RGB_565);
+            if(local)frame.setHasAlpha(false);
+            payload=java.nio.ByteBuffer.allocate(w*h*pixelBytes);
+            regionCount=pendingBytes=0;
         }
         status(w+" × "+h);
+    }
+
+    private void commitRegions(){
+        if(regionCount==0)return;
+        byte[] data=payload.array();
+        synchronized(frameLock){
+            if(!local && regionCount==1 && pendingBytes==frame.getByteCount()){
+                payload.rewind();
+                frame.copyPixelsFromBuffer(payload);
+            }else{
+                if(nativeCopy){
+                    try{nativeCopy=copyRegions(frame,data,regions,regionCount);}
+                    catch(UnsatisfiedLinkError unavailable){nativeCopy=false;}
+                }
+                if(!nativeCopy)copyFallback(data);
+            }
+        }
+        regionCount=pendingBytes=0;
+    }
+
+    private void copyFallback(byte[] data){
+        if(pixels.length<width*32)pixels=new int[width*32];
+        int pos=0;
+        for(int r=0;r<regionCount*4;r+=4){
+            int x=regions[r],y=regions[r+1],w=regions[r+2],h=regions[r+3];
+            for(int line=0;line<h;line+=32){
+                int rows=Math.min(32,h-line);
+                if(local){
+                    for(int i=0;i<w*rows;i++,pos+=4){
+                        pixels[i]=0xff000000 | (data[pos]&255) | ((data[pos+1]&255)<<8) | ((data[pos+2]&255)<<16);
+                    }
+                }else{
+                    for(int i=0;i<w*rows;i++){
+                        int v=(data[pos++]&255) | ((data[pos++]&255)<<8);
+                        int red=v>>11,green=(v>>5)&63,blue=v&31;
+                        pixels[i]=0xff000000 | ((red<<3 | red>>2)<<16) |
+                            ((green<<2 | green>>4)<<8) | (blue<<3 | blue>>2);
+                    }
+                }
+                frame.setPixels(pixels,0,w,x,y+line,w,rows);
+            }
+        }
     }
 
     private void readMessage(DataInputStream in,DataOutputStream out) throws IOException {
@@ -240,7 +302,7 @@ final class GuestView extends View {
         if(type==3){discard(in,3);discard(in,in.readInt());return;}
         if(type!=0) throw new IOException("未知的显示消息 "+type);
         in.readByte();
-        boolean full=false;
+        boolean full=false,pixelsReceived=false,early=false;
         for(int count=in.readUnsignedShort();count>0;count--){
             int x=in.readUnsignedShort(),y=in.readUnsignedShort(),w=in.readUnsignedShort(),h=in.readUnsignedShort();
             int encoding=in.readInt();
@@ -260,27 +322,21 @@ final class GuestView extends View {
             }
             if(encoding==-223){resize(w,h);full=true;continue;}
             if(encoding!=0 || w<1 || h<1 || x+w>width || y+h>height) throw new IOException("无效的显示区域");
-            // The wire format already matches Android RGB565. Avoid expanding a full
-            // screen to ARGB in Java only to quantize it back to RGB565 in setPixels.
-            if(w==width && h==height && frame.getRowBytes()==w*2){
-                if(fullFrame==null)fullFrame=java.nio.ByteBuffer.allocate(w*h*2);
-                in.readFully(fullFrame.array());
-                fullFrame.rewind();
-                synchronized(frameLock){frame.copyPixelsFromBuffer(fullFrame);}
-                continue;
-            }
-            for(int line=0;line<h;line+=32){
-                int rows=Math.min(32,h-line);
-                in.readFully(scan,0,w*rows*2);
-                for(int i=0;i<w*rows;i++){
-                    int v=(scan[2*i]&255) | ((scan[2*i+1]&255)<<8);
-                    pixels[i]=0xff000000 | ((v&0xf800)<<8) | ((v&0x7e0)<<5) | ((v&31)<<3);
-                }
-                synchronized(frameLock){frame.setPixels(pixels,0,w,x,y+line,w,rows);}
-            }
+            // Pipeline one local request during the last payload, only once
+            // all headers are validated and no resize can follow in this update.
+            if(local && count==1 && !full){request(out,true);early=true;}
+            int bytes=w*h*pixelBytes;
+            if(regionCount*4==regions.length || bytes>payload.capacity()-pendingBytes)commitRegions();
+            in.readFully(payload.array(),pendingBytes,bytes);
+            int i=regionCount++*4;
+            regions[i]=x;regions[i+1]=y;regions[i+2]=w;regions[i+3]=h;
+            pendingBytes+=bytes;
+            pixelsReceived=true;
         }
+        commitRegions();
+        if(pixelsReceived)updates++;
         postInvalidateOnAnimation();
-        request(out,!full);
+        if(!early)request(out,!full);
     }
 
     private final byte[] updateRequest={3,0,0,0,0,0,0,0,0,0};

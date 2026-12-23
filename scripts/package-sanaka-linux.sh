@@ -77,10 +77,10 @@ resolve_target_args() {
 
 enable_local_proxy_if_available
 
-ARCH_FLAG="$(resolve_target_args || true)"
+ARCH_FLAG="$(resolve_target_args)"
 
 if [[ -n "$ARCH_FLAG" ]]; then
-  npx electron-builder --linux deb "$ARCH_FLAG" --publish never
+  npm run pack:linux -- "$ARCH_FLAG"
 else
   npm run pack:linux
 fi
@@ -105,5 +105,6 @@ sanaka_log "package_linux.deb_name"
 if [[ -n "$ACTUAL_DEB_PATH" ]]; then
   echo "$ACTUAL_DEB_PATH"
 else
-  echo "$DEB_NAME"
+  echo "本轮未生成 $DEB_NAME，请检查打包日志。" >&2
+  exit 1
 fi

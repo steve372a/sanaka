@@ -114,11 +114,9 @@ for arch in "${SYSTEM_TARGETS[@]}"; do
   fi
 done
 
-for tool in qemu-img; do
-  if [[ -f "$SOURCE_QEMU_BIN_DIR/$tool" ]]; then
-    copy_binary "$SOURCE_QEMU_BIN_DIR/$tool" "$tool"
-  fi
-done
+copy_binary "$SOURCE_QEMU_BIN_DIR/qemu-img" qemu-img
+# Include the helper in the same dependency relocation and signing pass as QEMU.
+bash "$SCRIPT_DIR/build-posix-usb.sh" "$QEMU_BIN_DIR/sanaka-usb"
 
 copy_runtime_firmware_if_present() {
   local source_dir="$1"
@@ -238,7 +236,7 @@ PY
       return 0
     fi
 
-    for candidate_dir in "${SOURCE_DEP_DIRS[@]}"; do
+    for candidate_dir in ${SOURCE_DEP_DIRS[@]+"${SOURCE_DEP_DIRS[@]}"}; do
       if [[ -f "$candidate_dir/$base_name" ]]; then
         printf '%s\n' "$candidate_dir/$base_name"
         return 0
@@ -342,6 +340,7 @@ if [[ "$DO_ADHOC_SIGN" == "true" ]]; then
     fi
   done < <(find "$QEMU_BIN_DIR" -type f -perm -111 2>/dev/null)
 
+  codesign --force --sign - "$APP_PATH/Contents/Resources/sanaka-drag.node"
   codesign --force --deep --sign - "$APP_PATH"
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
   sanaka_log "embed_macos.signature_verified"

@@ -50,6 +50,7 @@ export function SharePanel({
   const [warning,setWarning] = useState(0);
   const [disconnecting,setDisconnecting] = useState(false);
   const attempt = useRef(0);
+  const localTransfers = !remote && !!type && !!window.sanakaLink;
   const folder = (operation: string) => remote
     ? link<Share | null>('folder', { id, operation, readonly: ro })
     : link<Share | null>(operation, { id, readonly: ro });
@@ -85,7 +86,7 @@ export function SharePanel({
   useEffect(() => {
     setWarning(0);
     void change('shareStatus');
-    if (!type || !window.sanakaLink?.windows) return () => { attempt.current++; };
+    if (!localTransfers) return () => { attempt.current++; };
     const check = () =>
       void link<Transfer | null>('filesStatus', { id })
         .then(setTransfer)
@@ -93,7 +94,7 @@ export function SharePanel({
     check();
     const timer = setInterval(check, 1500);
     return () => { attempt.current++; clearInterval(timer); };
-  }, [id]);
+  }, [id, localTransfers]);
   useEffect(() => {
     if (busy || !share) return;
     let stopped = false;
@@ -120,7 +121,7 @@ export function SharePanel({
   return (
     <Sheet close={close}>
       <div className="link-row">
-        <h2>{type && window.sanakaLink?.windows ? '文件共享与双向拖拽' : '文件共享'}</h2>
+        <h2>{localTransfers ? '文件共享与双向拖拽' : '文件共享'}</h2>
         <button aria-label="关闭" onClick={close}>
           ×
         </button>
@@ -160,14 +161,14 @@ export function SharePanel({
             </>
           )}
         </section>
-        {type && window.sanakaLink?.windows && (
+        {localTransfers && (
           <section>
             <h3>双向拖拽</h3>
-            <p>可在电脑和虚拟机之间拖拽文件或文件夹，放到桌面或资源管理器中。无需开启共享盘。</p>
+            <p>将文件或文件夹直接拖到另一端的桌面或文件管理器。按 Esc 取消，无需开启共享盘。</p>
             {transfer ? (
               <>
                 <p role="status">{transfer.connected ? '双向拖拽已连接' : '等待连接。请在虚拟机中安装新版 Sanaka 增强功能，登录 Windows 并确认网卡可用。'}</p>
-                <p>{transfer.clipboard ? '共享剪贴板已开启，虚拟机中复制的文件将传到本机临时目录并更新剪贴板。' : '共享剪贴板已关闭，仍可双向拖放。'}</p>
+                {window.sanakaLink?.windows && <p>{transfer.clipboard ? '共享剪贴板已开启，虚拟机中复制的文件将传到本机临时目录并更新剪贴板。' : '共享剪贴板已关闭，仍可双向拖放。'}</p>}
                 <button onClick={() => void change('filesStop')}>暂停文件传输</button>
               </>
             ) : (

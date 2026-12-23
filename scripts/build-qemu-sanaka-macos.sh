@@ -46,7 +46,7 @@ fi
   --disable-vde \
   --disable-libiscsi \
   --disable-libssh \
-  --disable-libusb \
+  --enable-libusb \
   --disable-usb-redir \
   --disable-gnutls \
   --disable-curl \

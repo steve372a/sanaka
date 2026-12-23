@@ -1,7 +1,11 @@
+import { LiveStats } from './LiveStats';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import RFB from '@novnc/novnc';
 import { useT } from '../hooks/useT';
 import './console-input.css';
+import { watchWebDisplay } from './webDisplayRecovery';
+import { observeGuestCursor } from './guestCursor';
+import { scaleGuestDisplay } from './viewportScale';
 
 export type NoVncScaleMode = 'native' | 'fit' | 'stretch';
 export type NoVncInputMode = 'touch' | 'mouse';
@@ -27,7 +31,6 @@ export interface NoVncCredentials {
 
 type InternalRfb = RFB & {
   _sendMouse?: (x: number, y: number, mask: number) => void;
-  _updateCursor?: (rgba: Uint8Array, hotX: number, hotY: number, width: number, height: number) => void;
   showDotCursor?: boolean;
   dragViewport?: boolean;
 };
@@ -71,6 +74,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
   onSecurityFailure?: () => void;
   scaleMode?: NoVncScaleMode;
   inputMode?: NoVncInputMode;
+  liveStats?: boolean;
   toolsConnected?: boolean;
 }>(function NoVncViewportInner({
   websocketPort,
@@ -87,6 +91,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
   onSecurityFailure,
   scaleMode = 'fit',
   inputMode = 'touch',
+  liveStats = false,
   toolsConnected = false
 }, ref) {
   const t = useT();
@@ -97,7 +102,8 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
   const cursorCanvas = useRef<HTMLCanvasElement>(null);
   const pendingBootKey = useRef<{ code: string; sym: number; time: number } | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
-  const originalAbsRef = useRef<{ x?: (x: number) => number; y?: (y: number) => number }>({});
+  const scaleRef = useRef(scaleMode);
+  scaleRef.current = scaleMode;
   const reconnectTimerRef = useRef<number | null>(null);
   const initialDelayTimerRef = useRef<number | null>(null);
   const reconnectStartedAtRef = useRef<number | null>(null);
@@ -406,76 +412,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     const target = mountRef.current;
     if (!target) return;
 
-    const display = (rfb as RFB & {
-      _display?: {
-        _viewportLoc?: { w: number; h: number; x: number; y: number };
-        scale?: number;
-        absX?: (x: number) => number;
-        absY?: (y: number) => number;
-        viewportChangeSize?: (w: number, h: number) => void;
-        resize?: (w: number, h: number) => void;
-      };
-      _screen?: HTMLDivElement;
-    })._display;
-    const screen = (rfb as RFB & { _screen?: HTMLDivElement })._screen;
-
-    if (!display?._viewportLoc) return;
-    originalAbsRef.current.x ??= display.absX;
-    originalAbsRef.current.y ??= display.absY;
-
-    const rect = target.getBoundingClientRect();
-    const viewportWidth = display._viewportLoc.w || 0;
-    const viewportHeight = display._viewportLoc.h || 0;
-
-    if (viewportWidth <= 0 || viewportHeight <= 0 || rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-
-    const scaleX = rect.width / viewportWidth;
-    const scaleY = rect.height / viewportHeight;
-
-    if (scaleMode === 'fit') {
-      rfb.scaleViewport = true;
-      if (originalAbsRef.current.x) display.absX = originalAbsRef.current.x;
-      if (originalAbsRef.current.y) display.absY = originalAbsRef.current.y;
-      if (screen) {
-        screen.style.alignItems = 'center';
-        screen.style.justifyContent = 'center';
-        screen.style.overflow = 'hidden';
-      }
-      return;
-    }
-
-    rfb.scaleViewport = false;
-
-    const canvas = target.querySelector('canvas') as HTMLCanvasElement | null;
-    if (!canvas) return;
-
-    if (scaleMode === 'native') {
-      if (originalAbsRef.current.x) display.absX = originalAbsRef.current.x;
-      if (originalAbsRef.current.y) display.absY = originalAbsRef.current.y;
-      display.scale = 1;
-      canvas.style.width = `${viewportWidth}px`;
-      canvas.style.height = `${viewportHeight}px`;
-      if (screen) {
-        screen.style.alignItems = 'center';
-        screen.style.justifyContent = 'center';
-        screen.style.overflow = 'auto';
-      }
-      return;
-    }
-
-    display.scale = scaleX;
-    canvas.style.width = `${rect.width}px`;
-    canvas.style.height = `${rect.height}px`;
-    display.absX = (x: number) => Math.trunc(x / scaleX + (display._viewportLoc?.x ?? 0));
-    display.absY = (y: number) => Math.trunc(y / scaleY + (display._viewportLoc?.y ?? 0));
-    if (screen) {
-      screen.style.alignItems = 'stretch';
-      screen.style.justifyContent = 'stretch';
-      screen.style.overflow = 'hidden';
-    }
-
+    scaleGuestDisplay(target, rfb, scaleRef.current);
     if (inputModeRef.current === 'mouse') {
       clampCursorToViewport();
     }
@@ -571,23 +508,22 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     rfb.qualityLevel = 6;
     rfb.compressionLevel = 2;
     rfbRef.current = rfb;
-    // noVNC renders hardware cursors locally but exposes no cursor-shape event.
-    // Mirror only the shape for the touch trackpad, preserving its native path.
-    const client = rfb as InternalRfb;
-    const update = client._updateCursor?.bind(client);
-    if (update) client._updateCursor = (rgba, hotX, hotY, width, height) => {
-      update(rgba, hotX, hotY, width, height);
+    observeGuestCursor(rfb, (visible, rgba, hotX, hotY, width, height) => {
       if (disposed) return;
-      const visible = width > 0 && height > 0 && rgba.some((value, i) => i % 4 === 3 && value !== 0);
       setShape(visible ? { hotX, hotY, image: new ImageData(new Uint8ClampedArray(rgba), width, height) } : null);
-    };
+    });
 
+    let stopRecovery: (() => void) | undefined;
     const handleConnect = () => {
       if (disposed) return;
       reconnectStartedAtRef.current = null;
       applyViewportScale(rfb);
       syncInputModeState();
       setConnectionState('connected');
+      if (websocketPort && !websocketUrl && window.sanakaWebAPI?.isWebMode) {
+        stopRecovery?.();
+        stopRecovery = watchWebDisplay(rfb, target, websocketPort);
+      }
       const pending = pendingBootKey.current;
       pendingBootKey.current = null;
       if (canFocusDisplay(target)) {
@@ -597,6 +533,8 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
     };
 
     const handleDisconnect = (event: Event) => {
+      stopRecovery?.();
+      stopRecovery = undefined;
       if (disposed) return;
       if (securityFailed) {
         setConnectionState('unavailable');
@@ -667,6 +605,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
 
     return () => {
       disposed = true;
+      stopRecovery?.();
       resizeObserverRef.current?.disconnect();
       resizeObserverRef.current = null;
       if (reconnectTimerRef.current != null) {
@@ -911,6 +850,7 @@ export const NoVncViewport = forwardRef<NoVncViewportHandle, {
           inputMode === 'mouse' ? 'sanaka-display--trackpad' : ''
         ].filter(Boolean).join(' ')}
       />
+      <LiveStats open={liveStats && connectionState === 'connected'} client={rfbRef} />
       <div
         ref={gestureLayerRef}
         className={[

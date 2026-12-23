@@ -10,6 +10,7 @@ const { QemuDirectoryScanner } = require('./QemuDirectoryScanner');
 const { RuntimeRegistry } = require('./RuntimeRegistry');
 const { snapshotKey, snapshots } = require('./VmSnapshots');
 const { QmpClient } = require('./QmpClient');
+const { opticalDrives } = require('./OpticalDrives');
 const {
   QemuCommandBuilder,
   biosInfo,
@@ -958,7 +959,7 @@ class RuntimeManager {
   async snapshot({ machineId, operation, tag } = {}) {
     const record = this.registry.get(machineId);
     if (record?.usbBusy || record?.usbMounted || record?.physicalBusy || record?.physicalUsb?.size) return { ok: false, error: 'busy' };
-    if (record?.snapshotBusy || record?.biosBusy) return { ok: false, error: 'busy' };
+    if (record?.snapshotBusy || record?.biosBusy || record?.opticalBusy || record?.opticalNames?.size) return { ok: false, error: 'busy' };
     if (!record?.qmpClient || record.status !== 'running') return { ok: false, error: 'offline' };
     record.snapshotBusy = snapshots(record, operation, tag);
     try {
@@ -1025,8 +1026,24 @@ class RuntimeManager {
     }
   }
 
+  async optical(machineId, {op, slot, isoPath}) {
+    const record = this.registry.get(machineId);
+    if (!record?.qmpClient || !record.machine || record.snapshotBusy || record.opticalBusy || record.physicalBusy || record.usbBusy) return {ok:false,error:'busy'};
+    record.opticalBusy = true;
+    try {
+      const drives = await opticalDrives(record,op,slot,isoPath,async (file, target) => {
+        const dir = path.join(this.app.getPath('userData'), 'runtime', toRuntimeDirectoryName(machineId));
+        await fsPromises.mkdir(dir, {recursive:true});
+        return this.#resolveLaunchPathForQemu(file,dir,`optical-${target}`,() => {});
+      });
+      return {ok:true,drives};
+    } catch { return {ok:false,error:'optical'}; }
+    finally { record.opticalBusy = false; }
+  }
+
   async changeMedia(machineId, isoPath, drive = 'cdrom') {
     const record = this.registry.get(machineId);
+    if (record?.opticalBusy) return {ok:false,error:'Optical drive busy.'};
     if (record?.snapshotBusy) return { ok: false, error: 'A snapshot operation is in progress.' };
     if (!record) {
       return { ok: false, error: 'Machine is not running.' };
@@ -1539,7 +1556,7 @@ class RuntimeManager {
       const devices = await qmpClient.queryBlock();
       if (Array.isArray(devices)) {
         for (const device of devices) {
-          if (!device?.removable) {
+            if (!device?.removable || /^sncd\d+$/.test(device.device)) {
             continue;
           }
           pushCandidate(device.qdev);

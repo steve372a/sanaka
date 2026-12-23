@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises');
 const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { DragOffer } = require('./DragOffer');
 const sessions = new Map();
 const encode = (s) => Buffer.from(s).toString('base64');
 const safeName = (s) =>
@@ -96,7 +97,7 @@ class Transfer {
     };
   }
   check(x, y, refresh = false) {
-    if (!this.state().connected || this.tasks.length || this.uploading || this.staging) return false;
+    if (!this.state().connected || this.tracking || this.tasks.length || this.uploading || this.staging) return false;
     if (!refresh && this.hover?.x === x && this.hover?.y === y && Date.now() - this.hover.time < 300)
       return this.hover.promise;
     const h = { x, y, time: Date.now(), id: crypto.randomUUID(), valid: false };
@@ -114,6 +115,26 @@ class Transfer {
     this.wakePollers();
     return h.promise;
   }
+  async nativeDrag(x, y, start) {
+    if (!this.state().connected || this.driveOnly || this.tracking || this.tasks.length || this.staging || this.uploading) return false;
+    if (!this.promises) {
+      this.notify('请在虚拟机中更新 Sanaka 增强功能以支持原生拖出');
+      return false;
+    }
+    if (this.offer?.pending || this.offer?.writing) return false;
+    this.offer?.close();
+    this.tracking = true;
+    const offer = this.offer = new DragOffer(this, x, y, safeName);
+    try {
+      if (!await offer.ready || offer.signal.aborted) { offer.close(); return false; }
+      await start(offer);
+      return !offer.signal.aborted;
+    } catch (error) {
+      if (offer.signal.aborted) return false;
+      offer.close();
+      throw error;
+    } finally { this.tracking = false; }
+  }
   async drag(x, y, pick) {
     if (
       !this.state().connected ||
@@ -129,6 +150,7 @@ class Transfer {
     let destination;
     try {
       destination = await pick(this.controller.signal);
+      if (this.controller.signal.aborted) return false;
     } finally {
       this.tracking = false;
       this.controller = null;
@@ -207,7 +229,11 @@ class Transfer {
     this.last = Date.now();
     const [op, id, index] = req.url.slice(1).split('/');
     // Keep an idle request open. Drag and drop work wakes it immediately.
-    if (op === 'poll' && !this.export && !this.hover?.resolve && !this.tasks.length) {
+    if (op === 'poll') this.promises = req.headers['x-sanaka-drag'] === '1';
+    if (req.method === 'POST' && (op === 'offer' || op === 'slice') && this.offer) {
+      return this.offer.accept(req, res, op, id);
+    }
+    if (op === 'poll' && !this.offer?.command && !this.export && !this.hover?.resolve && !this.tasks.length) {
       await new Promise(resolve => {
         const wake = () => {
           clearTimeout(timer);
@@ -223,6 +249,11 @@ class Transfer {
     }
     const task = this.tasks[0];
     if (op === 'poll') {
+      if (this.promises && this.offer?.command) {
+        const command = this.offer.command;
+        this.offer.command = null;
+        return res.end(command);
+      }
       if (this.export) {
         const { x, y } = this.export;
         this.export = null;
@@ -364,6 +395,7 @@ class Transfer {
     this.wakePollers();
     this.last = 0;
     this.controller?.abort();
+    this.offer?.close();
     this.hover?.resolve?.(false);
     this.hover = null;
     this.tasks = [];
@@ -378,7 +410,7 @@ class Transfer {
   }
 }
 // A separate loopback listener and firmware descriptor for each VM boot.
-async function prepare(machine, dir, app, emit, driveOnly = false) {
+async function prepare(machine, dir, app, emit, driveOnly = false, platform = process.platform) {
   if (!['x86_64', 'i386'].includes(machine.system.arch) || !machine.network?.enabled ||
       machine.network.mode !== 'user' || !/^(pc|q35)(-|$)/.test(machine.system.machine_type)) return null;
   const id = machine.id;
@@ -389,7 +421,9 @@ async function prepare(machine, dir, app, emit, driveOnly = false) {
     (message, progress) => emit({ id, message, progress }),
     (paths) => clipboardFiles(app, paths)
   );
-  transfer.clipboardEnabled = !!machine.integration?.clipboard?.enabled;
+  // Only Windows has the native shell helper for CF_HDROP and drop target tracking.
+  transfer.nativeShell = platform === 'win32' && !driveOnly;
+  transfer.clipboardEnabled = transfer.nativeShell && !!machine.integration?.clipboard?.enabled;
   transfer.driveOnly = driveOnly;
   transfer.drive = (headers) => require('./SharedDirectory').drive(id, headers);
   transfer.clearFile = clearFile;
@@ -406,7 +440,7 @@ async function prepare(machine, dir, app, emit, driveOnly = false) {
 }
 function updateClipboard(id, enabled) {
   const transfer = sessions.get(id);
-  if (transfer && transfer.clipboardEnabled !== enabled) {
+  if (transfer?.nativeShell && transfer.clipboardEnabled !== enabled) {
     transfer.clipboardEnabled = enabled;
     transfer.wakePollers();
   }
@@ -417,7 +451,7 @@ function stop(id) {
   t?.stop();
   void t?.clearFile();
 }
-async function request(q, app, runtime) {
+async function request(q, app, runtime, startDrag) {
   const { id, action } = q;
   const t = sessions.get(id);
   if (action === 'filesStatus') return t && !t.paused ? t.state() : null;
@@ -432,11 +466,18 @@ async function request(q, app, runtime) {
     return t.state();
   }
   if (!t || t.paused) return false;
+  if (action === 'filesCancelDrag') {
+    if (t.offer && !t.offer.started) t.offer.close();
+    return true;
+  }
   if (action === 'filesPaste') return t.clipboardEnabled && t.send(await clipboardFiles(app), 'paste');
   if ([q.x, q.y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)) {
     if (action === 'filesHover') return t.check(q.x, q.y);
-    if (action === 'filesDrag') return t.drag(q.x, q.y, (signal) => track(app, signal));
-    if (action === 'filesDrop' && Array.isArray(q.paths) && (await t.check(q.x, q.y, true)))
+    if (action === 'filesDrag') {
+      if (t.nativeShell) return t.drag(q.x, q.y, signal => track(app, signal));
+      return startDrag ? t.nativeDrag(q.x, q.y, startDrag) : false;
+    }
+    if (action === 'filesDrop' && Array.isArray(q.paths) && !q.paths.some(require('./NativeDrag').isDragSource) && (await t.check(q.x, q.y, true)))
       return t.send(q.paths, 'drop', q.x, q.y);
   }
   return false;

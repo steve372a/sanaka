@@ -92,10 +92,14 @@ def prepare_runtime():
     (out / 'runtime.sha').write_text(stamp)
 
 def build():
+    if not (repo / 'iso/sanaka-tools.iso').is_file():
+        subprocess.run(['node', 'build/release-assets.js', '--iso'], cwd=repo, check=True)
     arm = build_dir / 'android3d'
     cores = [arm / ('lib' + name + '.so') for name in sorted(systems)]
     extra = [] if emulator else [arm / 'dx/libdxvk_d3d9.so', arm / 'dx/libsanaka-gpu-check.so',
                                  arm / 'gl/libsanakagl.so', arm / 'gl/libsanaka-renderer-probe.so']
+    if not emulator and os.environ.get('SANAKA_EXPERIMENTAL_D3D11') == '1':
+        extra.append(arm / 'dx/libdxvk_d3d11.so')
     for d in (out / 'res/drawable-xxxhdpi', assets / 'bios', native, cache):
         d.mkdir(exist_ok=True, parents=True)
     prepare_runtime()
@@ -103,6 +107,8 @@ def build():
     abi = 'x86_64' if emulator else 'aarch64'
     run(clang,'--target='+abi+'-linux-android28','-O2','-shared','-fPIC','-Wl,-z,max-page-size=16384',
         src/'available-cpus.c','-o',native/'libsanaka-cpus.so')
+    run(clang,'--target='+abi+'-linux-android28','-O2','-shared','-fPIC','-Wl,-z,max-page-size=16384',
+        src/'display.c','-ljnigraphics','-o',native/'libsanaka-display.so')
     run(clang,'--target='+abi+'-linux-android28','-O2','-pie','-fPIE','-Wl,-z,max-page-size=16384',
         src/'document-launch.c','-o',native/'libsanaka-document.so')
     shutil.copytree(repo / 'firmware/disk-arm64', assets / 'disk', dirs_exist_ok=True)

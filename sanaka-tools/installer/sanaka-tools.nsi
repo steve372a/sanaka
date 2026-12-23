@@ -64,8 +64,32 @@ LangString Basic ${LANG_SIMPCHINESE} "驱动已就绪，桌面合成仍未开启
 LangString Basic ${LANG_ENGLISH} "Driver ready, desktop composition off. Check Aero support, high contrast and the selected theme in Personalization."
 LangString Retry ${LANG_SIMPCHINESE} "请重启 Windows 并重新运行 setup.exe 以完成配置。"
 LangString Retry ${LANG_ENGLISH} "Restart Windows and run setup.exe again to finish configuration."
-
+LangString DXSilent ${LANG_SIMPCHINESE} "正在安装游戏常用的 DirectX 运行库…"
+LangString DXSilent ${LANG_ENGLISH} "Installing legacy DirectX game libraries..."
+LangString DXRetry ${LANG_SIMPCHINESE} "DirectX 运行库安装未确认，请检查 Windows 目录中的 DXError.log 后重新运行 setup.exe。"
+LangString DXRetry ${LANG_ENGLISH} "DirectX setup could not be verified. Check DXError.log in Windows and run setup.exe again."
+Var DXStatus
 Section "Install"
+  ${If} ${AtLeastWinXP}
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR\DirectX"
+    SetDetailsPrint listonly
+    File "..\dist\directx\*.*"
+    SetDetailsPrint both
+    DetailPrint "$(DXSilent)"
+    StrCpy $0 -1
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\DirectX\DXSETUP.exe" /silent' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+    ${OrIfNot} ${FileExists} "$SYSDIR\d3dx9_40.dll"
+      StrCpy $DXStatus "$(DXRetry)"
+      DetailPrint "$DXStatus ($0)"
+    ${Else}
+      StrCpy $DXStatus "DirectX · OK"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
   SetOutPath "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR\SanakaTools.exe"
     ExecWait '"$INSTDIR\SanakaTools.exe" --stop'
@@ -173,6 +197,9 @@ Section "Install"
     DetailPrint "$2"
     StrCpy $ResultText "$ResultText$\r$\n$\r$\n$2"
     SetErrorLevel $0
+  ${EndIf}
+  ${If} $DXStatus != ""
+    StrCpy $ResultText "$DXStatus$\r$\n$ResultText"
   ${EndIf}
   ${IfNot} ${RebootFlag}
     ; Launch through the signed-in user's Explorer so shell file operations run at user privilege.

@@ -17,7 +17,7 @@ import type { RuntimeMachineState, UpdateAvailableEvent, UpdateCheckResult, Upda
 import { builtInTemplates, createMachineFromTemplate, createMachineFromTemplateDocument, normalizeMachineCompatibility } from '../domain/templates';
 import { resources } from '../i18n/resources';
 import { makeRecentEntry } from '../lib/machine';
-import { isSameMachinePath } from '../lib/machinePath';
+import { isSameMachinePath, siblingMachinePath } from '../lib/machinePath';
 import type { FullscreenTransitionOrigin, FullscreenTransitionState, FullscreenTransitionType } from '../lib/fullscreenTransition';
 import { parseSakaContent, sanitizeMachineName, serializeSakaMachine } from '../lib/saka';
 import { isWebMode } from '../lib/webMode';
@@ -1076,12 +1076,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         parsed.title = sanitized;
         const content = serializeSakaMachine(parsed);
 
-        const parentDir = machinePath.substring(0, Math.max(machinePath.lastIndexOf('/'), machinePath.lastIndexOf('\\')));
-        const newFolderName = process.platform === 'darwin' ? `${sanitized}.saka` : sanitized;
-        const newPath = `${parentDir}/${newFolderName}`;
+        if (!appMeta) return false;
+        const newPath = siblingMachinePath(machinePath, sanitized, appMeta.platform);
 
         let finalPath = machinePath;
         if (newPath !== machinePath) {
+          if (!isSameMachinePath(newPath, machinePath) && await window.electronAPI.files.pathExists(newPath)) return false;
           await window.electronAPI.files.renamePath(machinePath, newPath);
           finalPath = newPath;
         }
@@ -1139,7 +1139,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [recents, settings.language]
+    [appMeta, recents, settings.language]
   );
 
   const duplicateMachine = useCallback(
@@ -1157,9 +1157,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         parsed.id = `machine-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
         const content = serializeSakaMachine(parsed);
 
-        const parentDir = machinePath.substring(0, Math.max(machinePath.lastIndexOf('/'), machinePath.lastIndexOf('\\')));
-        const newFolderName = process.platform === 'darwin' ? `${duplicateTitle}.saka` : duplicateTitle;
-        const newPath = `${parentDir}/${newFolderName}`;
+        if (!appMeta) return false;
+        const newPath = siblingMachinePath(machinePath, duplicateTitle, appMeta.platform);
+        if (await window.electronAPI.files.pathExists(newPath)) return false;
 
         await window.electronAPI.files.copyPath(machinePath, newPath);
         await window.electronAPI.files.saveSaka(newPath, content);
@@ -1190,7 +1190,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [recents, settings.language]
+    [appMeta, recents, settings.language]
   );
 
   const runningMachines = useMemo(

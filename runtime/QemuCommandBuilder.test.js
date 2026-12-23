@@ -906,7 +906,7 @@ describe('QemuCommandBuilder machine types', () => {
     expect(result.args).not.toContain('virtio-gpu-pci');
   });
 
-  it.each(['i386', 'x86_64'])('boots Linux system QEMU with Sanaka firmware for %s', arch => {
+  it.each([['linux','i386'],['linux','x86_64'],['darwin','i386'],['darwin','x86_64']])('boots %s QEMU with Sanaka firmware for %s', (platform,arch) => {
     const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-linux-'));
     const biosDir = path.resolve('firmware');
     try {
@@ -921,10 +921,13 @@ describe('QemuCommandBuilder machine types', () => {
           environment: {binaries: {[arch]: {found:true,path:`/usr/bin/qemu-system-${arch}`}}, accelerators:['tcg']},
           runtimePaths: {runtimeDir, qmp:{transport:'tcp',host:'127.0.0.1',port:47001}},
           displayConfig: {port:5901,websocketPort:5701,displayNumber:1},
-          host: {platform:'linux',arch:'x64',biosDir,language:'zh-CN'}
+          host: {platform,arch:platform==='darwin'?'arm64':'x64',biosDir,language:'zh-CN',
+            bundledEdk2:platform==='darwin'?path.join(biosDir,'edk2'):undefined}
         });
         expect(args[args.indexOf(uefi ? '-kernel' : '-bios')+1]).toBe(`${biosDir}/`+(uefi?`sanaka-${arch}-chn.efi`:'bios-sanaka-chn.bin'));
         expect(args).toContain(`rtl8139,netdev=net0,mac=${deriveStableMacAddress('linux')},romfile=`);
+        expect(args).toContain('-usb');
+        expect(args).not.toContain('usb-ehci,id=snehci');
         if (uefi) {
           expect(args.some(arg => arg.endsWith(`edk2-${arch}-code.fd`))).toBe(true);
           expect(fs.statSync(path.join(runtimeDir,`uefi-${arch}-vars.fd`)).size).toBe(540672);
@@ -962,9 +965,11 @@ describe('QemuCommandBuilder machine types', () => {
     } finally { fs.rmSync(runtimeDir,{recursive:true,force:true}); }
   });
 
-  it('adds pflash firmware drives when UEFI is enabled', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-qemu-'));
-    const fakeBinaryPath = path.join(tempRoot, 'bin', 'qemu-system-x86_64');
+  it('adds pflash drives and resolves the macOS app firmware without Homebrew', ({onTestFinished}) => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-qemu-'));
+    onTestFinished(() => fs.rmSync(tempDir, {recursive:true, force:true}));
+    const tempRoot = path.join(tempDir, 'Sanaka.app/Contents/Resources/qemu');
+    const fakeBinaryPath = path.join(tempRoot, 'bin', 'qemu-system-x86_64').replaceAll('\\','/');
     const shareDir = path.join(tempRoot, 'share', 'qemu');
     fs.mkdirSync(path.dirname(fakeBinaryPath), { recursive: true });
     fs.mkdirSync(shareDir, { recursive: true });
@@ -1019,6 +1024,7 @@ describe('QemuCommandBuilder machine types', () => {
     });
 
     expect(result.args).not.toContain('-bios');
+    expect(result.args[result.args.indexOf('-L') + 1]).toBe(shareDir);
     expect(result.args).toContain(`if=pflash,format=raw,readonly=on,file=${path.join(shareDir, 'edk2-x86_64-code.fd')}`);
     expect(result.args.some((value) => String(value).includes('uefi-x86_64-vars.fd'))).toBe(true);
   });

@@ -184,7 +184,9 @@ describe('MachineBuilderPage', () => {
       <MachineBuilderPage />
     </MemoryRouter></AppStoreProvider>);
     const uefi = await screen.findByRole('checkbox', { name: 'UEFI' });
-    expect(container.querySelectorAll('.hardware-grid .hardware-icon')).toHaveLength(8);
+    const jit = screen.getByRole('button', { name: 'JIT 缓存' });
+    expect(jit.querySelector('.hardware-icon')).not.toBeNull();
+    expect(container.querySelectorAll('.hardware-grid .hardware-icon')).toHaveLength(9);
     expect(uefi).not.toBeChecked();
     expect(screen.queryByRole('group', { name: '固件来源' })).toBeNull();
     await user.click(uefi);

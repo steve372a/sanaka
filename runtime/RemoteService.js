@@ -73,7 +73,7 @@ async function discover() {
       browser = mdns.find({ type: SERVICE }, (service) => {
         const addr = service.referer?.address;
         if (service.port !== PORT || !lan(addr) || addr.startsWith('127.') || localAddresses.has(addr)) return;
-        found.set(addr, { ip: addr, name: service.name.slice(0, 64), kind: 'desktop' });
+        found.set(addr, { ip: addr, name: service.name.slice(0, 64), kind: service.txt?.kind === 'phone' ? 'phone' : 'desktop' });
       });
     } catch { /* Continue with directed broadcasts. */ }
     s.on('message', (buf, r) => {
@@ -105,8 +105,8 @@ async function discover() {
   }
 }
 class RemoteService {
-  constructor({ approve, command, emit, bind = '0.0.0.0', port = PORT }) {
-    Object.assign(this, { approve, command, emit, bind, port });
+  constructor({ approve, command, emit, emitAudio, bind = '0.0.0.0', port = PORT }) {
+    Object.assign(this, { approve, command, emit, emitAudio, bind, port });
     this.sockets = new Set();
     this.sessions = new Map();
   }
@@ -259,7 +259,14 @@ class RemoteService {
     } catch {}
     this.udp = null;
   }
-  async request(q) {
+  closeScreen() {
+    this.cancelled = (this.cancelled || 0) + 1;
+    this.audio?.destroy();
+    this.audio = null;
+    this.stream?.destroy();
+    this.stream = null;
+  }
+  async request(q, parent) {
     const { action } = q;
     if (action === 'host') return this.start(q.password);
     if (action === 'status') return this.state();
@@ -269,10 +276,11 @@ class RemoteService {
     }
     if (action === 'discover') return discover();
     if (action === 'close') {
-      this.cancelled = (this.cancelled || 0) + 1;
-      this.stream?.destroy();
+      this.closeScreen();
       return true;
     }
+    if (action === 'audio' && (!parent || parent !== this.stream || parent.destroyed)) throw Error('连接已取消');
+    if (action === 'screen' || action === 'probe') this.closeScreen();
     const version = this.cancelled;
     if (action === 'input') {
       this.stream?.write(Buffer.from(q.data, 'base64'));
@@ -300,13 +308,31 @@ class RemoteService {
       }
       if (pin !== actual || (action === 'pair' && q.pin !== actual))
         throw Error('设备指纹已更改，请重新核对');
-      s.setTimeout(65000);
+      if (parent && (parent !== this.stream || parent.destroyed)) throw Error('连接已取消');
+      s.setTimeout(action === 'stats' ? 2500 : parent ? 5000 : 65000);
       write(s, { ...q, token });
       const res = await line(s, 1048576);
       if (res.error) throw Error(res.error);
       if (action === 'pair') {
         this.peer = { ip, pin, token: res.result.token };
         return true;
+      }
+      if (action === 'audio') {
+        if (this.peer?.token !== token || parent !== this.stream || parent.destroyed ||
+            this.cancelled !== version || res.result !== true) throw Error('连接已取消');
+        streaming = true;
+        this.audio = s;
+        s.setTimeout(0);
+        s.once('close', () => {
+          if (this.audio !== s) return;
+          this.audio = null;
+          if (parent === this.stream && !parent.destroyed) this.emitAudio('lost');
+        });
+        this.emitAudio('ready');
+        s.on('data', b => {
+          if (this.audio === s && !parent.destroyed) this.emitAudio(new Uint8Array(b));
+        });
+        s.resume();
       }
       if (action === 'screen') {
         if (this.peer?.token !== token || this.cancelled !== version) throw Error('连接已取消');
@@ -315,17 +341,28 @@ class RemoteService {
         streaming = true;
         s.setTimeout(0);
         s.once('close', () => {
-          if (this.stream === s) this.emit('');
+          if (this.stream !== s) return;
+          this.stream = null;
+          this.audio?.destroy();
+          this.audio = null;
+          this.emit('');
         });
         this.emit('open');
-        s.on('data', (b) => this.emit(b.toString('base64')));
+        if (this.emitAudio) {
+          if (res.audio === 'pcm48' && typeof res.screen === 'string' && res.screen.length <= 64) {
+            void this.request({ action: 'audio', id: q.id, screen: res.screen }, s).catch(() => {
+              if (this.stream === s && !s.destroyed) this.emitAudio('lost');
+            });
+          } else this.emitAudio(res.audio === 'off' ? 'off' : 'unsupported');
+        }
+        s.on('data', (b) => { if (this.stream === s && !s.destroyed) this.emit(b.toString('base64')); });
         s.resume();
       }
       return res.result;
     } finally {
       if (!streaming) s.destroy();
       if (action === 'leave') {
-        this.stream?.destroy();
+        this.closeScreen();
         this.peer = null;
       }
     }

@@ -178,6 +178,18 @@ describe('Android desktop builder integration', () => {
     if (['arm','aarch64','riscv64','ppc64'].includes(arch)) expect(result.args).toContain('usb-kbd,bus=xhci.0');
   });
 
+  it('passes the per-machine cache size through the Android launch path',async()=>{
+    const {command}=await import('./runtime');
+    const m=createMachineFromTemplate('linux');
+    m.system.accelerator='mttcg';
+    m.system.jit_cache_mib=768;
+    expect(command(m).args).toContain('tcg,thread=multi,tb-size=768');
+    m.system.accelerator='tcg';
+    expect(command(m).args).toContain('tcg,tb-size=768');
+    delete m.system.jit_cache_mib;
+    expect(command(m).args.join(' ')).not.toContain('tb-size');
+  });
+
   it('keeps writable firmware separate across guest architectures', async () => {
     const {resolveUefiFirmware} = await import('./QemuHost');
     for (const arch of ['aarch64','arm','riscv64']) {

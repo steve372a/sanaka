@@ -21,11 +21,15 @@ resolve_qemu_build_dir() {
   local candidates=()
 
   if [[ -n "${QEMU_BUILD_DIR_INPUT:-}" ]]; then
-    candidates+=("$QEMU_BUILD_DIR_INPUT")
+    [[ -d "$QEMU_BUILD_DIR_INPUT" ]] || return 1
+    printf '%s\n' "$QEMU_BUILD_DIR_INPUT"
+    return 0
   fi
 
   if [[ -n "${SANAKA_QEMU_BUILD_DIR:-}" ]]; then
-    candidates+=("$SANAKA_QEMU_BUILD_DIR")
+    [[ -d "$SANAKA_QEMU_BUILD_DIR" ]] || return 1
+    printf '%s\n' "$SANAKA_QEMU_BUILD_DIR"
+    return 0
   fi
 
   candidates+=(
@@ -81,15 +85,17 @@ cd "$REPO_ROOT"
 npm run build
 npx electron-builder --dir --mac --config.mac.target=dir --publish never
 
-APP_PATH="$(find "$OUTPUT_ROOT" -type d -name 'Sanaka.app' | head -n 1)"
+source "$REPO_ROOT/scripts/lib/mac-app.sh"
+APP_PATH="$(sanaka_mac_app "$OUTPUT_ROOT")"
 
-if [[ "$APP_PATH" == "" ]]; then
+if [[ ! -d "$APP_PATH" ]]; then
   sanaka_printf_ln "package_macos.app_not_found" "$OUTPUT_ROOT" >&2
   exit 1
 fi
 
 SANAKA_QEMU_AARCH64_ENTITLEMENTS="$REPO_ROOT/build/qemu-aarch64.entitlements.plist" \
   bash "$REPO_ROOT/scripts/embed-qemu-macos.sh" "$QEMU_BUILD_DIR" "$APP_PATH" --adhoc-sign
+node "$REPO_ROOT/build/verify-desktop.js" "$APP_PATH/Contents/Resources"
 
 LSREGISTER_BIN="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 

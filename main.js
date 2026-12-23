@@ -872,7 +872,7 @@ function getRuntimeManager() {
         const p = info.progress;
         mainWindow.setProgressBar(!p ? -1 : p.total ? Math.min(0.99, p.done / p.total) : 2);
         mainWindow.webContents.send('sanaka:files', info);
-      }, process.platform !== 'win32'),
+      }),
       updateFileClipboard: fileTransfers.updateClipboard,
       loadSettings: () => readEffectiveSettings(),
       readClipboardText: () => clipboard.readText(),
@@ -988,7 +988,7 @@ const ipcHandlers = {
     }
     const resolvedSrc = path.resolve(srcPath);
     const resolvedDest = path.resolve(destPath);
-    await fs.cp(resolvedSrc, resolvedDest, { recursive: true });
+    await fs.cp(resolvedSrc, resolvedDest, { recursive: true, force: false, errorOnExist: true });
     return { ok: true };
   },
   async openPath(_event, filePath) {
@@ -1383,6 +1383,7 @@ const ipcHandlers = {
     return getRuntimeManager().resetMachine(payload?.machineId, payload?.mode, payload?.bootMenu);
   },
   async changeMedia(_event, payload) {
+    if (payload?.op) return getRuntimeManager().optical(payload.machineId,payload);
     return getRuntimeManager().changeMedia(payload?.machineId, payload?.isoPath, payload?.drive);
   },
   async mountBundledTestNetIso(_event, machineId) {
@@ -1714,6 +1715,10 @@ app.on('second-instance', (_event, argv) => {
 
 const remote = new (require('./runtime/RemoteService').RemoteService)({
   emit: data => emitToRenderer('sanaka:stream',data),
+  emitAudio: data => {
+    // Only the paired desktop console subscribes to remote sound.
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sanaka:pcm', data);
+  },
   approve: async ip => (await dialog.showMessageBox(mainWindow, {
     type:'question', buttons:['拒绝','允许连接'], defaultId:0, cancelId:0,
     message:`允许 ${ip} 远程控制 Sanaka 吗？`,
@@ -1737,8 +1742,10 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('sanaka:link',async (event,q)=>{
     if(event.sender!==mainWindow?.webContents || event.senderFrame!==event.sender.mainFrame)throw Error('无权限');
-    if(q.action.startsWith('files'))return fileTransfers.request(q,app,getRuntimeManager());
-    if(q.action==='physicalUsb' && process.platform==='win32')return physicalUsb.request(getRuntimeManager(),q);
+    if(q.action==='deviceStats')return require('./runtime/DeviceStats').deviceStats();
+    if(q.action.startsWith('files'))return fileTransfers.request(q,app,getRuntimeManager(),
+      offer => require('./runtime/NativeDrag').startDrag(offer,mainWindow,app,APP_ICON_PATH));
+    if(q.action==='physicalUsb')return physicalUsb.request(getRuntimeManager(),q);
     if(q.action.startsWith('share'))return sharedDirectory.folder(q,app,dialog,mainWindow,getRuntimeManager());
     return remote.request(q);
   });
@@ -1873,7 +1880,7 @@ app.on('before-quit', async event => {
   }
   diskWorkspace.close();
   fileTransfers.stopAll();
-  remote.stop();remote.stream?.destroy();
+  remote.stop();remote.closeScreen();
   if (updateService) {
     updateService.dispose();
   }

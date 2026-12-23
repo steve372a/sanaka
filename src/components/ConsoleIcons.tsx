@@ -22,6 +22,15 @@ export const MoreIcon = glyph('more');
 export const KeyboardIcon = glyph('keyboard');
 export const DisconnectIcon = glyph('close');
 
+export const CpuIcon = glyph('cpu');
+export const MemoryIcon = glyph('memory');
+export const DriveIcon = glyph('drive');
+export const ScreenIcon = glyph('screen');
+export const EditIcon = glyph('edit');
+export const PlayIcon = glyph('play');
+export const HomeIcon = glyph('home');
+export const ChevronIcon = glyph('chevron');
+
 export const PenDrawIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="18" height="18">
     {/* 平板/触控板底座 */}

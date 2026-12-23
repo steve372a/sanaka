@@ -49,6 +49,20 @@ def check(adb, apk):
             data[offset*1024:(offset+length)*1024] = bytes([value]) * (length*1024)
             fua = '-f ' if offset == 2048 else ''
             commands.append(f'echo \'qemu-io io "write {fua}-P {value} {offset}k {length}k"\'')
+        # Adjacent outstanding requests carry different patterns. Complete
+        # them before the explicit flush, then check every backing byte.
+        async_count = 24
+        for i in range(async_count):
+            offset = 1024 + 32 * i
+            value = 160 + i
+            data[offset*1024:(offset+32)*1024] = bytes([value]) * (32*1024)
+            commands.append(f"echo 'qemu-io io \"aio_write -P {value} {offset}k 32k\"'")
+        commands.append("echo 'qemu-io io \"aio_flush\"'")
+        for i in range(async_count):
+            offset = 1024 + 32 * i
+            value = 160 + i
+            commands.append(f"echo 'qemu-io io \"aio_read -P {value} {offset}k 32k\"'")
+        commands.append("echo 'qemu-io io \"aio_flush\"'")
         commands.extend(['echo \'qemu-io io "flush"\'', 'echo quit'])
         for engine in engines:
             for local in (0, 1):
@@ -59,7 +73,9 @@ def check(adb, apk):
                       f'-serial none -monitor stdio -drive file={disk},format=qcow2,if=none,id=io '
                       '> monitor.log 2>&1')
                 log = shell('cat monitor.log')
-                if log.count('wrote ') != len(writes) or re.search('failed|error|unknown', log, re.I):
+                if (log.count('wrote ') != len(writes) + async_count or
+                        len(re.findall(r'read \d+/', log)) != async_count or
+                        re.search('failed|error|unknown', log, re.I)):
                     raise RuntimeError(log)
                 shell(f'./libqemu-img.so check {disk} && ./libqemu-img.so convert '
                       f'-f qcow2 -O raw {disk} result.raw')

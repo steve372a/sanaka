@@ -10,7 +10,7 @@ const WINDOWS_QEMU_SYSTEM_TARGETS = [
   'qemu-system-ppc.exe',
   'qemu-system-ppc64.exe'
 ];
-const WINDOWS_QEMU_REQUIRED_TOOLS = ['qemu-img.exe'];
+const WINDOWS_QEMU_REQUIRED_TOOLS = ['qemu-img.exe', 'sanaka-usb.exe'];
 const WINDOWS_QEMU_REQUIRED_DIRS = ['share', 'lib'];
 
 function makeLayout(rootDir, binDir, configuredDir) {

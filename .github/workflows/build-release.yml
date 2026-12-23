@@ -1,6 +1,7 @@
 name: Build and Release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -13,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
   SANAKA_BUILD_ASSETS_TAG: build-assets-v1
   SANAKA_QEMU_DISPLAY_VERSION: 11.1.1
   SANAKA_QEMU_WINDOWS_VERSION: 11.0.50
@@ -35,6 +36,12 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: folder/go.mod
+          cache-dependency-path: folder/go.sum
+
+      - run: node build/release-assets.js --iso
       - name: Download build assets
         shell: pwsh
         run: |
@@ -92,6 +99,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - run: npm run test:desktop
+
       - name: Build installer
         run: npm run pack:win -- --x64
 
@@ -106,6 +115,8 @@ jobs:
           Write-Host "Packaged QEMU BIOS verified: $biosPath"
           $qemuExe = Join-Path $env:GITHUB_WORKSPACE 'release\win-unpacked\resources\qemu\bin\qemu-system-x86_64.exe'
           $qemuDataDir = Split-Path $biosPath -Parent
+          python scripts/test-desktop-firmware.py release/win-unpacked/resources
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Sanaka firmware failed to boot' }
           $stderrPath = Join-Path $env:RUNNER_TEMP 'sanaka-qemu-bios-probe.stderr.log'
           $probe = Start-Process -FilePath $qemuExe -ArgumentList @('-L', $qemuDataDir, '-machine', 'pc', '-accel', 'tcg', '-display', 'none', '-nodefaults', '-S') -PassThru -NoNewWindow -RedirectStandardError $stderrPath
           Start-Sleep -Seconds 2
@@ -147,11 +158,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: folder/go.mod
+          cache-dependency-path: folder/go.sum
+
+      - run: npm run test:desktop
+
+      - run: node build/release-assets.js --iso
       - name: Build macOS QEMU with Sanaka VNC
         shell: bash
         run: |
           set -euo pipefail
-          brew install create-dmg ninja glib pixman libslirp dtc pkgconf jpeg-turbo libpng
+          brew install create-dmg ninja glib pixman libslirp dtc pkgconf jpeg-turbo libpng libusb
           source scripts/lib/qemu-source.sh
           sanaka_qemu_source "$GITHUB_WORKSPACE/release/display60/qemu"
           bash scripts/build-qemu-sanaka-macos.sh "$GITHUB_WORKSPACE/release/display60/qemu"
@@ -165,9 +184,15 @@ jobs:
           set -euo pipefail
           qemu_path="$GITHUB_WORKSPACE/release/mac-arm64/Sanaka.app/Contents/Resources/qemu/bin/qemu-system-x86_64"
           test -x "$qemu_path"
+          node -e 'const d = require(process.argv[1]); if (!d.begin || !d.end) process.exit(1)' "$GITHUB_WORKSPACE/release/mac-arm64/Sanaka.app/Contents/Resources/sanaka-drag.node"
+          qemu_data="$(dirname "$qemu_path")/../share/qemu"
           qemu_version="$("$qemu_path" --version)"
           grep -F "version $SANAKA_QEMU_DISPLAY_VERSION" <<< "$qemu_version"
-          python3 scripts/test-qemu-display.py --qemu "$qemu_path"
+          "$qemu_path" -device help > "$RUNNER_TEMP/sanaka-machines.txt"
+          grep -F '"usb-host"' "$RUNNER_TEMP/sanaka-machines.txt"
+          "$(dirname "$qemu_path")/sanaka-usb" > /dev/null
+          python3 scripts/test-desktop-firmware.py release/mac-arm64/Sanaka.app/Contents/Resources
+          python3 scripts/test-qemu-display.py --qemu "$qemu_path" --bios "$qemu_data"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -204,10 +229,39 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: folder/go.mod
+          cache-dependency-path: folder/go.sum
+
+      - run: npm run test:desktop
+
+      - run: node build/release-assets.js --iso
+      - name: Install Linux USB, drag and system QEMU dependencies
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config libfuse3-dev fuse3 qemu-system-x86
+
       - name: Build DEB
         env:
           SANAKA_SKIP_LOCAL_PROXY: '1'
         run: bash ./scripts/package-sanaka-linux.sh '${{ matrix.arch }}'
+
+      - name: Check installed Linux layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=(release/*.deb)
+          test "${#deb[@]}" -eq 1
+          test "$(dpkg-deb -f "${deb[0]}" Architecture)" = "$(dpkg --print-architecture)"
+          dir="$(mktemp -d)"
+          dpkg-deb -x "${deb[0]}" "$dir"
+          resources="$(dirname "$(find "$dir/opt" -name app.asar -print -quit)")"
+          node build/verify-desktop.js "$resources"
+          test -c /dev/fuse || sudo modprobe fuse
+          node scripts/test-linux-drag.js "$resources/sanaka-drag"
+          "$resources/qemu/bin/sanaka-usb" > /dev/null
+          qemu-system-x86_64 -device help > "$RUNNER_TEMP/sanaka-machines.txt"
+          grep -F '"usb-host"' "$RUNNER_TEMP/sanaka-machines.txt"
+          python3 scripts/test-desktop-firmware.py "$resources"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -217,7 +271,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release
+    name: Verify desktop installers and prepare release
     needs:
       - build-windows-x64
       - build-macos-aarch64
@@ -235,6 +289,22 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+
+      - name: Prepare desktop update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            node build/desktop-update.js release-artifacts "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+          else
+            node build/desktop-update.js release-artifacts "$GITHUB_REPOSITORY"
+          fi
+
       - name: Generate checksums
         shell: bash
         run: |
@@ -242,7 +312,17 @@ jobs:
           cd release-artifacts
           sha256sum -- * > SHA256SUMS.txt
 
+      - name: Save update candidate for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-update-candidate
+          path: |
+            release-artifacts/*.toml
+            release-artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+
       - name: Create or update release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           set -euo pipefail
@@ -255,5 +335,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release-artifacts/* "${release_args[@]}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" release-artifacts/* "${release_args[@]}" --draft --notes-file "docs/releases/$version.md"
           fi

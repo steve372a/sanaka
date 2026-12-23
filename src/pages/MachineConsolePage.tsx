@@ -1,3 +1,5 @@
+import { LiveStatsToggle } from '../components/LiveStats';
+import { OpticalPanel } from '../components/OpticalPanel';
 import { ConsoleTransfers } from '../components/ConsoleTransfers';
 import { BootHelp } from '../components/BootHelp';
 import { BiosChoices, BiosConfirm, type FirmwareKey } from '../components/BiosMenu';
@@ -38,7 +40,8 @@ function useMobileDetect() {
 
 
 /* ---- icons ---- */
-import { ArrowLeftIcon, InfoCircleIcon, OpticalDiscIcon, ResetIcon, PowerIcon, ScaleIcon, MoreIcon, KeyboardIcon, PenDrawIcon, MouseIcon } from '../components/ConsoleIcons';
+import { ConsoleTopbar, useScaleOptions } from '../components/ConsoleTopbar';
+import { InfoCircleIcon, OpticalDiscIcon, ResetIcon, PowerIcon, MoreIcon, KeyboardIcon, PenDrawIcon, MouseIcon } from '../components/ConsoleIcons';
 
 const PlayIcon = () => (
   <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" width="20" height="20">
@@ -169,19 +172,6 @@ const QemuStatusIcon = () => (
 );
 
 /* ---- helpers ---- */
-function statusDot(status: string | undefined) {
-  if (status === 'running') return <span className="console-topbar__dot console-topbar__dot--running" />;
-  if (status === 'starting' || status === 'stopping') return <span className="console-topbar__dot console-topbar__dot--intermediate" />;
-  return <span className="console-topbar__dot" />;
-}
-
-function statusLabel(t: (key: string) => string, status: string | undefined) {
-  if (status === 'running') return t('console.states.running');
-  if (status === 'starting') return t('console.waitingConnection');
-  if (status === 'stopping') return t('console.states.disconnected');
-  return t('console.states.disconnected');
-}
-
 /* ---- main ---- */
 export function MachineConsolePage() {
   const { machineId: rawMachineId } = useParams<{ machineId: string }>();
@@ -191,7 +181,10 @@ export function MachineConsolePage() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [sharing,setSharing]=useState(false);
   const [usbOpen,setUsbOpen]=useState(false);
+  const [opticalOpen,setOpticalOpen] = useState(false);
+  const [webDrive,setWebDrive] = useState('');
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [liveStats, setLiveStats] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [biosOpen,setBiosOpen] = useState(false);
   const [biosTarget,setBiosTarget] = useState<FirmwareKey | null>(null);
@@ -213,11 +206,7 @@ export function MachineConsolePage() {
   const audioSocketRef = useRef<WebSocket | null>(null);
   const audioQueueTimeRef = useRef(0);
 
-  const scaleOptions: Array<{ value: NoVncScaleMode; label: string }> = [
-    { value: 'native', label: t('console.scaleNative') },
-    { value: 'fit', label: t('console.scaleFit') },
-    { value: 'stretch', label: t('console.scaleStretch') }
-  ];
+  const scaleOptions = useScaleOptions();
 
   const {
     draft,
@@ -455,6 +444,7 @@ export function MachineConsolePage() {
     const changeResult = await window.electronAPI.runtime.changeMedia({
       machineId: runtimeMachineId,
       isoPath: relativePath,
+      ...(webDrive ? {op:'mount' as const,slot:webDrive} : {}),
       drive: 'cdrom'
     });
     if (!changeResult.ok) {
@@ -465,6 +455,7 @@ export function MachineConsolePage() {
       });
       return;
     }
+    setWebDrive('');
     setWebMediaPickerOpen(false);
     if (machinePath) await openSakaByPath(machinePath);
   };
@@ -499,68 +490,15 @@ export function MachineConsolePage() {
 
   return (
     <div className="page page--console">
-      {hasLiveConsole && runtimeMachineId && window.sanakaLink?.windows && <ConsoleTransfers id={runtimeMachineId} view={viewportRef} onToolsChange={setFileToolsConnected}/>}
+      {hasLiveConsole && runtimeMachineId && window.sanakaLink && <ConsoleTransfers id={runtimeMachineId} view={viewportRef} onToolsChange={setFileToolsConnected}/>}
       {sharing && runtimeMachineId && <SharePanel id={runtimeMachineId} close={()=>setSharing(false)} type={text=>viewportRef.current?.sendText(text)}/>}
-      {hasLiveConsole && runtimeMachineId && window.sanakaLink?.windows && <UsbPanel key={runtimeMachineId} id={runtimeMachineId} title={machineTitle||runtimeMachineId} open={usbOpen} setOpen={setUsbOpen}/>}
+      {hasLiveConsole && runtimeMachineId && window.sanakaLink && <UsbPanel key={runtimeMachineId} id={runtimeMachineId} title={machineTitle||runtimeMachineId} open={usbOpen} setOpen={setUsbOpen}/>}
+      {opticalOpen && runtimeMachineId && !webMediaPickerOpen && <OpticalPanel key={runtimeMachineId} id={runtimeMachineId}
+        close={()=>setOpticalOpen(false)} pickWeb={isWebMode ? slot=>{setWebDrive(slot);setWebMediaPickerOpen(true);} : undefined}/>}
       {snapshotsOpen && runtimeMachineId && <Snapshots key={runtimeMachineId} machineId={runtimeMachineId} close={() => setSnapshotsOpen(false)} />}
       {/* Fixed top toolbar */}
-      <div className={`console-topbar ${isMobile ? 'console-topbar--mobile' : ''}`} role="toolbar" aria-label={t('console.title')}>
-        <div className="console-topbar__left">
-          <button
-            className="console-topbar__btn"
-            type="button"
-            onClick={handleBack}
-            title={t('app.back')}
-            aria-label={t('app.back')}
-          >
-            <ArrowLeftIcon />
-          </button>
-          <span className="console-topbar__title" title={machineTitle}>
-            {machineTitle}
-          </span>
-        </div>
-
-        <div className="console-topbar__center">
-          {statusDot(status)}
-          <span className="console-topbar__status-label">
-            {statusLabel(t, status)}
-          </span>
-        </div>
-
-        <div className="console-topbar__right">
-          {/* 桌面端显示缩放控制 */}
-          {!isMobile && (
-            <div className="console-scale-group" role="group" aria-label={t('console.zoom')}>
-              <span className="console-scale-group__icon" aria-hidden="true">
-                <ScaleIcon />
-              </span>
-              {scaleOptions.map((option) => (
-                <button
-                  key={option.value}
-                  className={option.value === scaleMode ? 'console-scale-chip console-scale-chip--active' : 'console-scale-chip'}
-                  type="button"
-                  onClick={() => setScaleMode(option.value)}
-                  title={option.label}
-                  aria-label={option.label}
-                  aria-pressed={option.value === scaleMode ? 'true' : 'false'}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          )}
-          {/* 桌面端显示信息按钮 */}
-          {!isMobile && (
-            <button
-              className="console-topbar__btn"
-              type="button"
-              onClick={() => setInfoOpen(true)}
-              title={t('console.info')}
-              aria-label={t('console.info')}
-            >
-              <InfoCircleIcon />
-            </button>
-          )}
+      <ConsoleTopbar machineTitle={machineTitle} status={status} isMobile={isMobile}
+        handleBack={handleBack} showInfo={() => setInfoOpen(true)} scaleMode={scaleMode} setScaleMode={setScaleMode}>
           <div className="console-dropdown" ref={menuRef}>
             <button
               className="console-topbar__btn"
@@ -575,14 +513,15 @@ export function MachineConsolePage() {
             </button>
             {menuOpen && (
               <div className="console-dropdown__menu" role="menu">
-                {window.sanakaLink?.windows && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
+                {window.sanakaLink && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
                   onClick={()=>{setMenuOpen(false);setUsbOpen(true);}}>USB 设备</button>}
                 {window.sanakaLink && <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
-                  onClick={()=>{setMenuOpen(false);setSharing(true);}}>{window.sanakaLink.windows ? '文件共享与双向拖拽' : '文件共享'}</button>}
+                  onClick={()=>{setMenuOpen(false);setSharing(true);}}>文件共享与双向拖拽</button>}
                 {window.electronAPI.runtime.snapshot && <button className="console-dropdown__item" type="button" role="menuitem"
                   disabled={status !== 'running'} onClick={() => { setMenuOpen(false); setEnhancementsOpen(false); setSnapshotsOpen(true); }}>
                   {t('console.snapshots.title')}
                 </button>}
+                <LiveStatsToggle checked={liveStats} toggle={() => { setMenuOpen(false); setLiveStats(v => !v); viewportRef.current?.focus(); }}/>
                 {/* 移动端在更多菜单中显示缩放控制 */}
                 {isMobile && (
                   <div className="console-dropdown__section">
@@ -728,6 +667,10 @@ export function MachineConsolePage() {
                     >
                       {t('console.changeDisk')}
                     </button>
+                      <button className="console-dropdown__item" type="button" role="menuitem" disabled={!hasLiveConsole}
+                        onClick={()=>{setMenuOpen(false);setOpticalOpen(true);}}>
+                        {settings.language==='zh-CN'?'高级光驱设置':'Advanced optical drives'}
+                      </button>
                     <button
                       className="console-dropdown__item"
                       type="button"
@@ -751,8 +694,8 @@ export function MachineConsolePage() {
               <button
                 className="console-topbar__btn"
                 type="button"
-                onClick={handleChangeDisk}
-                title={t('console.changeDisk')}
+                onClick={()=>setOpticalOpen(true)}
+                title={settings.language==='zh-CN'?'高级光驱设置':'Advanced optical drives'}
                 aria-label={t('console.changeDisk')}
               >
                 <OpticalDiscIcon />
@@ -779,8 +722,7 @@ export function MachineConsolePage() {
           >
             <PowerIcon />
           </button>
-        </div>
-      </div>
+      </ConsoleTopbar>
 
       {/* Fullscreen viewport */}
       <div className={`console-viewport ${isMobile ? 'console-viewport--mobile' : ''}`}>
@@ -788,6 +730,7 @@ export function MachineConsolePage() {
         {hasLiveConsole ? (
           <NoVncViewport
             ref={viewportRef}
+            liveStats={liveStats}
             active
             machineRunning={status === 'running'}
             websocketPort={runtimeState.displayWebSocketPort}
@@ -850,8 +793,8 @@ export function MachineConsolePage() {
           <button
             className="console-mobile-toolbar__btn"
             type="button"
-            onClick={handleChangeDisk}
-            title={t('console.changeDisk')}
+            onClick={()=>setOpticalOpen(true)}
+            title={settings.language==='zh-CN'?'高级光驱设置':'Advanced optical drives'}
           >
             <OpticalDiscIcon />
             <span className="console-mobile-toolbar__label">{t('console.changeDisk')}</span>
@@ -1112,7 +1055,7 @@ export function MachineConsolePage() {
           directory="Media"
           accept=".iso,.img"
           onSelect={(relativePath) => void handleWebMediaSelected(relativePath)}
-          onClose={() => setWebMediaPickerOpen(false)}
+          onClose={() => {setWebDrive('');setWebMediaPickerOpen(false);}}
         />
       )}
     </div>

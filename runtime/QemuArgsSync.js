@@ -93,10 +93,12 @@ function mergeLegacySpaceArgs(tokens) {
 }
 
 function buildControlledArgs(machine) {
+  const jit = machine.system.jit_cache_mib;
+  const cache = ['tcg','mttcg'].includes(machine.system.accelerator) && [128,256,512,768,1024,1536,2048].includes(jit);
   const args = [
     makeControlledItem(CONTROLLED_BINDINGS.memory, `-m ${machine.system.memory_mib}`),
     makeControlledItem(CONTROLLED_BINDINGS.cpu, `-smp ${machine.system.cpu_cores}`),
-    makeControlledItem(CONTROLLED_BINDINGS.accel, `-accel ${mapAcceleratorArg(machine.system.accelerator)}`)
+    makeControlledItem(CONTROLLED_BINDINGS.accel, `-accel ${mapAcceleratorArg(machine.system.accelerator)}${cache ? `,tb-size=${jit}` : ''}`)
   ];
 
   if (machine.system.cpu_model) {
@@ -215,15 +217,14 @@ function applyControlledEdit(machine, bindingKey, raw) {
     }
     case CONTROLLED_BINDINGS.accel: {
       if (tokens[0] !== '-accel' || !tokens[1]) return null;
-      const next = tokens[1] === 'tcg,thread=multi' ? 'mttcg' : tokens[1];
+      const parsed = /^(tcg(?:,thread=multi)?),tb-size=(128|256|512|768|1024|1536|2048)$/.exec(tokens[1]);
+      const accel = parsed?.[1] ?? tokens[1];
+      const next = accel === 'tcg,thread=multi' ? 'mttcg' : accel;
       if (!VALID_ACCELERATORS.has(next)) return null;
-      return {
-        ...machine,
-        system: {
-          ...machine.system,
-          accelerator: next
-        }
-      };
+      const system = { ...machine.system, accelerator: next };
+      if (parsed) system.jit_cache_mib = Number(parsed[2]);
+      else if (next === 'tcg' || next === 'mttcg') delete system.jit_cache_mib;
+      return { ...machine, system };
     }
     case CONTROLLED_BINDINGS.boot: {
       if (tokens[0] !== '-boot' || !tokens[1]) return null;

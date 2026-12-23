@@ -82,7 +82,7 @@ export function UsbPanel({id,title,open,setOpen}:Props){
         const added=list.filter(d=>previous.current&&!previous.current.has(d.key)&&!ignored(d)&&!d.attached);
         previous.current=new Set(list.map(d=>d.key));
         for(const k of muted.current)if(!previous.current.has(k))muted.current.delete(k);
-        setItems(list);setReady(true);
+        setItems(old=>JSON.stringify(old)===JSON.stringify(list)?old:list);setReady(true);
         const selected=current.current;
         if(selected && !list.some(d=>d.key===selected.key)){
           show(null);setError('USB 设备已拔出');
@@ -94,10 +94,12 @@ export function UsbPanel({id,title,open,setOpen}:Props){
     }
     const change=()=>{clearTimeout(timer);timer=window.setTimeout(scan,220);};
     const unsubscribe=window.sanakaLink?.onUsbChange?.(change);
+    // Only Windows receives WM_DEVICECHANGE. Poll visible consoles elsewhere.
+    const poll=android||!window.sanakaLink?.windows?window.setInterval(()=>{if(!document.hidden)void scan();},2500):undefined;
     window.addEventListener('android:usbChanged',change);
     document.addEventListener('visibilitychange',change);
     void scan();
-    return ()=>{dead=true;clearTimeout(timer);unsubscribe?.();window.removeEventListener('android:usbChanged',change);document.removeEventListener('visibilitychange',change);};
+    return ()=>{dead=true;clearInterval(poll);clearTimeout(timer);unsubscribe?.();window.removeEventListener('android:usbChanged',change);document.removeEventListener('visibilitychange',change);};
   },[id,refresh,open,setOpen]);
   useEffect(()=>{
     if(!open)return;

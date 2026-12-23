@@ -1,6 +1,6 @@
 <div align="center">
 
-* 为了减少本人面对 issue 和 PR 的压力，和为了更好的交流以及闲聊，吾建立了全新的 QQ 交流群：群号620716912。在群里时效性能够得到很大的保障，新的 issue 可能吾就不再查阅了，外国的朋友们可以发送到吾的邮箱 steve372@foxmail.com（偶尔查阅）。一般情况下单独申请我的 QQ 好友也不会同意，一切关于 Sanaka 的问题都可以在群里询问。非常抱歉！感谢你的支持~
+* 为了减少本人面对 issue 和 PR 的压力，和为了更好的交流以及闲聊，吾建立了全新的 QQ 交流群：群号620716912。在群里时效性能够得到很大的保障，新的 issue 可能吾就不再查阅了（仍然可以过提交，可能需要在群里提醒我，我仍会看的，不群里直接说问题可能更省时间），外国的朋友们可以发送到吾的邮箱 steve372@foxmail.com（偶尔查阅）。一切关于 Sanaka 的问题都可以在群里询问。非常抱歉！感谢你的支持~
 
 
 <img src="./assets/icons/fish.png" width="200">
@@ -95,7 +95,7 @@ Sanaka 自研的 SanakaGL 可在 OpenGL 设备里也能启用 3D 显卡功能(�
 在桌面端 Sanaka，只要安装了 **Sanaka 增强功能**，就可以支持虚拟机与宿主机之间的文件双向拖拽。
 
 - **移动端并不支持此功能**
-- **暂时仅支持虚拟机宿主机均为Windows的情况，Linux和macOS将在稍后兼容**
+- Windows 来宾需安装最新版增强功能。Linux 宿主机拖出文件需要 FUSE 3，macOS 的 Finder 拖出仍待实机验证。
 
 ![](assets/pictures/drag.gif)
 
@@ -125,6 +125,8 @@ Sanaka 支持剪贴板共享功能，不需要 SPICE、GTK 等特定限制，只
 
 
 ## 📦 源码构建
+
+请使用 Node.js 22。在项目目录执行 `npm run assets:restore`，从对应的 GitHub Release 取回增强功能 ISO 和安装程序并校验 SHA-256。常规打包缺少 ISO 时会自动获取。`release/` 仅用于本地构建，不提交到 Git。
 
 参见 [从零开始的构建指南](./docs/guides/从零开始的构建指南.md)
 

@@ -7,15 +7,17 @@ root="$repo/release/display60"
 src="$root/qemu"
 out="$repo/release/qemu/win"
 stock="$repo/qemu/win"
+source "$repo/scripts/lib/windows-usb.sh"
+sanaka_windows_usb "$repo/release/usb-win" "$out"
 source "$repo/scripts/lib/qemu-source.sh"
 if [[ ! -e $src || -d $src/.git ]]; then sanaka_qemu_source "$src"; fi
 python "$repo/scripts/prepare-vnc.py" "$src"
 python "$repo/scripts/prepare-performance.py" "$src"
 mkdir -p "$root/obj" "$out/bin" "$out/licenses" "$out/vmvga"
 cd "$root/obj"
-if [[ ! -f build.ninja ]]; then
+if [[ ! -f build.ninja ]] || ! grep -q '^#define CONFIG_USB_LIBUSB' config-host.h; then
     ../qemu/configure --target-list=x86_64-softmmu,i386-softmmu,aarch64-softmmu,arm-softmmu,riscv64-softmmu,ppc-softmmu,ppc64-softmmu \
-        --enable-tcg --enable-whpx --enable-vnc --enable-pixman --enable-slirp \
+        --enable-libusb --enable-tcg --enable-whpx --enable-vnc --enable-pixman --enable-slirp \
         --enable-fdt=system --disable-sdl --disable-gtk --disable-docs --disable-guest-agent \
         --disable-werror --disable-rust --disable-debug-info --disable-plugins --disable-download \
         --disable-opengl --disable-virglrenderer --disable-gio --disable-capstone \

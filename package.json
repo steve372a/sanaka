@@ -2,19 +2,24 @@
   "name": "sanaka",
   "productName": "Sanaka",
   "version": "0.9.0-beta",
+  "developmentBuild": { "android": "v181-A-Media2-VNC24 · 39", "desktop": "Desktop · 39" },
   "description": "Sanaka desktop frontend",
   "main": "main.js",
   "scripts": {
+    "assets:restore": "node build/release-assets.js",
+    "prebuild": "node build/release-assets.js --iso --missing",
+    "prestart": "node build/native-drag.js",
     "start": "npm run build && node ./scripts/start-electron.js",
     "build": "tsc --noEmit && vite build",
     "dev:ui": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:desktop": "vitest run runtime/PhysicalUsb.test.js runtime/FileTransfer.test.js runtime/NativeDrag.test.js runtime/RemoteService.test.js runtime/OpticalDrives.test.js runtime/SanakaToolsService.test.js src/components/ConsoleTransfers.test.tsx src/components/SharePanel.test.tsx src/store/AppStore.test.tsx build/verify-desktop.test.js build/desktop-update.test.js --maxWorkers=2",
     "test:watch": "vitest",
     "pack:mac": "bash ./scripts/package-sanaka-macos.sh",
     "pack:win": "npm run build && npx electron-builder --win --publish never",
     "pack:win:dir": "npm run build && npx electron-builder --dir --win --publish never",
-    "pack:linux": "npx electron-builder --linux --publish never"
+    "pack:linux": "npm run build && electron-builder --linux --publish never"
   },
   "keywords": [
     "electron",
@@ -50,7 +55,7 @@
       "package.json"
     ],
     "mac": {
-      "icon": "build/icon.icns",
+      "icon": "assets/icons/sanakafish.png",
       "category": "public.app-category.developer-tools",
       "identity": null,
       "hardenedRuntime": false,
@@ -135,6 +140,8 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
+        "libusb-1.0-0",
+        "fuse3",
         "qemu-system",
         "qemu-utils"
       ],
@@ -167,7 +174,7 @@
     "@types/react": "^18.3.24",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.5.2",
-    "electron": "^38.2.2",
+    "electron": "41.10.7",
     "electron-builder": "^26.8.1",
     "jsdom": "^26.1.0",
     "typescript": "^5.8.3",

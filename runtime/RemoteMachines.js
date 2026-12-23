@@ -5,8 +5,12 @@ const revision = (text) => createHash('sha256').update(text).digest('hex');
 function machines(api, runtime, folder) {
   const busy = new Set();
   return async (q) => {
-    if (!['list', 'screen', 'edit', 'start', 'stop', 'force', 'reset', 'bios', 'tools', 'snapshot', 'folder'].includes(q.action)) throw Error();
+    if (!['list', 'stats', 'screen', 'edit', 'start', 'stop', 'force', 'reset', 'bios', 'tools', 'snapshot', 'folder'].includes(q.action)) throw Error();
     const live = await runtime.listRunningMachines();
+    if (q.action === 'stats') {
+      if (!live.some(vm => vm.machineId === q.id && vm.status === 'running')) throw Error();
+      return require('./DeviceStats').deviceStats();
+    }
     const paths = new Set([
       ...live.map((r) => r.bundlePath),
       ...(await api.listRecents()).map((r) => r.path)

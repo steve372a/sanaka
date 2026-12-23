@@ -84,6 +84,17 @@ final class CoreTopology {
         for(int id:freq.keySet())if(economy.size()<(freq.size()+1)/2)economy.add(id);
         return false;
     }
+    static int uniquePeak(Set<Integer> ids, Map<Integer,Integer> freq){
+        if(ids.size()<4)return -1;
+        int peak=0,second=0,chosen=-1;
+        for(int id:ids){
+            int f=freq.getOrDefault(id,0);
+            if(f<=0)return -1;
+            if(f>peak){second=peak;peak=f;chosen=id;}
+            else second=Math.max(second,f);
+        }
+        return second<peak*.95?chosen:-1;
+    }
     SortedSet<Integer> preset(String mode){
         return mode.equals("eco")?economy:mode.equals("max")?allowed:fast;
     }

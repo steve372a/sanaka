@@ -25,6 +25,13 @@ function makeWindowsQemuPackage(rootDir, binariesInBin) {
 }
 
 describe('Windows QEMU package layout', () => {
+  it('skips a stock engine missing the USB helper before copying any files', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-usb-layout-'));
+    const bin = makeWindowsQemuPackage(root, true);
+    fs.unlinkSync(path.join(bin, 'sanaka-usb.exe'));
+    expect(resolveWindowsQemuLayout(root)).toBeNull();
+  });
+
   it('accepts packages whose binaries are directly in the selected root', () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanaka-qemu-win-root-'));
     makeWindowsQemuPackage(rootDir, false);

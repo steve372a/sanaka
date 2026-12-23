@@ -24,7 +24,7 @@ export function ConsoleTransfers({ id, view, onToolsChange }: {
   const [notice, setNotice] = useState<Notice | null>(null);
   useEffect(() => {
     const api = window.sanakaLink;
-    if (!api?.windows) return;
+    if (!api) return;
     let live = true,
       connected = false,
       clipboard = false,
@@ -35,6 +35,7 @@ export function ConsoleTransfers({ id, view, onToolsChange }: {
     let rejected: Point | null = null;
     let checkedAt = 0;
     let exporting = false;
+    let gesture = 0;
     function setExportCursor(active: boolean) {
       exporting = active;
       document.documentElement.classList.toggle('sanaka-drag-out', active);
@@ -139,21 +140,36 @@ export function ConsoleTransfers({ id, view, onToolsChange }: {
         return;
       if (exporting) return;
       setExportCursor(true);
+      const token = ++gesture;
       const pos = source;
       source = null;
       // Cancel the guest shell's local move, keeping the original selection.
       view.current?.sendKey(0xff1b);
+      // A native drag can consume the physical mouseup. Finish noVNC's
+      // capture first so the guest and the overlay do not keep the button down.
+      if (!api!.windows) {
+        const capture = document.getElementById('noVNC_mouse_capture_elem');
+        if (capture && capture.style.display !== 'none') {
+          capture.dispatchEvent(new MouseEvent('mouseup', {
+            bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, button: 0, buttons: 0
+          }));
+        }
+      }
       void link('filesDrag', { id, ...pos }).catch(() => {
-        if (live) show({ message: '未能拖出文件，请检查电脑上的目标文件夹' });
+        if (live && gesture === token) show({ message: '未能拖出文件，请检查电脑上的目标文件夹' });
       }).finally(() => {
-        if (live) setExportCursor(false);
+        if (live && gesture === token) setExportCursor(false);
       });
     }
     function outside(e: MouseEvent) {
       if (e.relatedTarget === null) move(e);
     }
-    function up() {
-      if (exporting) setExportCursor(false);
+    function up(e?: MouseEvent) {
+      if (e && (!e.isTrusted || e.button !== 0)) return;
+      if (exporting) {
+        if (!api!.windows) void link('filesCancelDrag', { id }).catch(() => {});
+        setExportCursor(false);
+      }
       source = null;
       origin = null;
     }

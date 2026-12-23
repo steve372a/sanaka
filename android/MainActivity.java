@@ -19,6 +19,7 @@ public final class MainActivity extends Activity {
     private boolean menuOpen,guestGesture;
     private final android.graphics.RectF overlay=new android.graphics.RectF();
     private RemoteClient remote;
+    private RemoteHost remoteHost;
     private String remoteGuest;
     private FrameLayout root;
     private GuestView guest;
@@ -177,6 +178,31 @@ public final class MainActivity extends Activity {
     private void reply(JSONObject req,String value,String error){
         if(!isDestroyed())shell.reply(req,value,error);
     }
+    private boolean openingHost;
+    private void openRemoteHost(JSONObject data,String password)throws IOException{
+        if(openingHost||remoteHost!=null)throw new IOException("请先关闭当前共享");
+        openingHost=true;
+        RemoteHost next=new RemoteHost(this,q->event("remoteHost",q.toString()));
+        files.execute(()->{
+            try{
+                String state=next.start(password).toString();
+                runOnUiThread(()->{
+                    openingHost=false;
+                    if(isDestroyed()||isFinishing()){next.close();return;}
+                    remoteHost=next;reply(data,state,"");
+                });
+            }catch(Exception e){
+                next.close();Log.w("Sanaka","Remote host startup failed",e);
+                String reason=e instanceof java.net.BindException?"端口 37937 已被占用":
+                    e.getClass()==IOException.class?e.getMessage():"无法开启共享，请检查局域网及系统密钥服务";
+                runOnUiThread(()->{openingHost=false;reply(data,"",reason);});
+            }
+        });
+    }
+    private void stopRemoteHost(){
+        RemoteHost current=remoteHost;remoteHost=null;
+        if(current!=null)current.close();
+    }
 
     private void start(JSONObject data,Engine engine,String id)throws Exception{
         String arch=data.optString("arch");
@@ -192,6 +218,8 @@ public final class MainActivity extends Activity {
     void handle(JSONObject data){
         try{
             String action=data.getString("action"),id=data.optString("id");
+            if(data.has("hostRequest")&&(remoteHost==null||!remoteHost.pending(data.getString("hostRequest"))))
+                throw new IOException("远程请求已结束");
             switch(action){
                 case "physicalUsb":usb.request(data,(value,error)->runOnUiThread(()->reply(data,value,error)));return;
                 case "sealVnc":reply(data,VncListener.seal(id,data),"");return;
@@ -199,6 +227,12 @@ public final class MainActivity extends Activity {
                 case "exit":moveTaskToBack(true);break;
                 case "detach":detach();break;
                 case "viewport":place(data);break;
+                case "displayStats":reply(data,guest==null?"[0,0,0]":guest.displayStats(),"");return;
+                case "deviceStats":
+                    CoreAllocation.worker.execute(()->{
+                        try{String stats=DeviceStats.sample(this).toString();runOnUiThread(()->reply(data,stats,""));}
+                        catch(Exception e){runOnUiThread(()->reply(data,"","Statistics unavailable"));}
+                    });return;
                 case "batterySettings":
                     try {
                         startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -214,6 +248,11 @@ public final class MainActivity extends Activity {
                     });return;
                 case "remote":
                     JSONObject q=data.getJSONObject("request");
+                    if("host".equals(q.optString("action"))){
+                        try{openRemoteHost(data,q.getString("password"));}catch(Exception e){reply(data,"",e.getMessage());}return;
+                    }
+                    if("status".equals(q.optString("action"))){reply(data,remoteHost==null?"null":remoteHost.state().toString(),"");return;}
+                    if("stopHost".equals(q.optString("action"))){stopRemoteHost();reply(data,"true","");return;}
                     if(q.optString("action").startsWith("share")){
                         files.execute(()->{
                             try{String response=SharedDirectory.request(this,q,()->event("shareUnmounted",q.optString("id")));runOnUiThread(()->reply(data,response,""));}
@@ -224,6 +263,9 @@ public final class MainActivity extends Activity {
                 case "gpuCancel":
                     if(gpuCheck!=null)gpuCheck.cancel();
                     break;
+                case "hostReply":
+                    if(remoteHost!=null)remoteHost.reply(data);
+                    reply(data,"true","");return;
                 case "gpuCheck":
                     if(gpuCheck!=null)throw new IOException("兼容性测试正在进行");
                     GpuCheck test=new GpuCheck(this);
@@ -325,15 +367,18 @@ public final class MainActivity extends Activity {
                             boolean sent=action.equals("reset")?VmService.monitor("system_reset"):VmService.power(action.equals("force"));
                             if(!sent)throw new IOException("虚拟机暂时忙，请稍后重试");
                             break;
-                        case "changeDisc":case "ejectDisc":
+                        case "changeDisc":case "ejectDisc":case "optical":
                             if(transfer!=null)throw new IOException("请等待文件操作完成");
                             VmSnapshots.Session live=VmService.snapshots;
                             if(live==null)throw new IOException("虚拟机正在启动，请稍后重试");
                             data.put("mediaToken",live.mediaToken);
-                            if(action.equals("ejectDisc")){
+                            String opticalOp=action.equals("optical")?data.optString("op"):action.equals("changeDisc")?"mount":"eject";
+                            if(!opticalOp.equals("mount")){
                                 files.execute(()->{
-                                    try{VmService.changeDisc(id,live.mediaToken,null,false);runOnUiThread(()->reply(data,"ok",""));}
-                                    catch(IOException e){runOnUiThread(()->reply(data,"",e.getMessage()));}
+                                    try{
+                                        String rows=VmService.optical(id,live.mediaToken,opticalOp,data.optString("slot","cd0"),null,"");
+                                        runOnUiThread(()->reply(data,rows,""));
+                                    }catch(IOException e){runOnUiThread(()->reply(data,"",e.getMessage()));}
                                 });return;
                             }
                             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),Media.ISO);
@@ -402,11 +447,14 @@ public final class MainActivity extends Activity {
                 if(diskTask)media.result=workspace.run(this,engine,media,req,uri,(stage,percent)->event("diskProgress",stage+" "+percent));
                 else if(uri==null)media.manage(this,req);
                 else if(kind==Media.EXPORT)media.export(uri,engine.media(req.optString("disk"),Engine.DISK));
-                else media.transfer(kind,uri,"changeDisc".equals(req.optString("action")));
-                if("changeDisc".equals(req.optString("action"))){
+                else media.transfer(kind,uri,"changeDisc".equals(req.optString("action"))||"optical".equals(req.optString("action")));
+                if("changeDisc".equals(req.optString("action"))||"optical".equals(req.optString("action"))){
                     File disc=engine.media(media.result,Engine.ISO);
-                    try{VmService.changeDisc(req.getString("id"),req.getString("mediaToken"),disc,true);}
-                    finally{engine.documents.forget(disc);}
+                    try{
+                        String rows=VmService.optical(req.getString("id"),req.getString("mediaToken"),"mount",req.optString("slot","cd0"),disc,
+                            engine.prefs.getString(disc.getName(),disc.getName()));
+                        if("optical".equals(req.optString("action")))media.result=rows;
+                    }finally{engine.documents.forget(disc);}
                 }
                 runOnUiThread(()->finishFile(req,media.result,"",quiet));
             }catch(Exception e){
@@ -516,6 +564,6 @@ public final class MainActivity extends Activity {
         if(usb!=null)usb.close();
         closeWorkspace();
         if(gpuCheck!=null)gpuCheck.cancel();
-        shell.close();remote.destroy();unregisterReceiver(receiver);detach();super.onDestroy();
+        stopRemoteHost();shell.close();remote.destroy();unregisterReceiver(receiver);detach();super.onDestroy();
     }
 }

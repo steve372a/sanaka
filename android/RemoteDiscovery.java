@@ -25,6 +25,7 @@ final class RemoteDiscovery implements NsdManager.DiscoveryListener {
 
     private void add(String ip,String name,String kind){
         if(!RemoteClient.local(ip)||devices.size()>=64)return;
+        for(LinkAddress link:links)if(ip.equals(link.getAddress().getHostAddress()))return;
         try{
             devices.put(ip,new JSONObject().put("ip",ip).put("name",name.isEmpty()?ip:name.substring(0,Math.min(64,name.length())))
                 .put("kind","phone".equals(kind)?"phone":"desktop"));

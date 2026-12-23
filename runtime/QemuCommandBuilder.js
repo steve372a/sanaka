@@ -436,7 +436,8 @@ class QemuCommandBuilder {
     const displayFrontend = 'sanaka';
     const displayBackend = 'vnc';
     const args = [];
-    const qemuShareDir = host.platform === 'win32' ? resolveQemuShareDir(binary.path) : null;
+    const embeddedMac = host.platform === 'darwin' && binary.path.includes('/Contents/Resources/qemu/bin/');
+    const qemuShareDir = host.platform === 'win32' || embeddedMac ? resolveQemuShareDir(binary.path) : null;
     if (qemuShareDir) {
       args.push('-L', normalizeQemuFilePath(qemuShareDir, host.platform));
     }
@@ -451,7 +452,9 @@ class QemuCommandBuilder {
       args.push('-global', 'apic.vapic=off');
     }
 
-    args.push('-accel', mapAcceleratorArg(accelerator));
+    const jit = machine.system.jit_cache_mib;
+    const cache = ['tcg','mttcg'].includes(accelerator) && [128,256,512,768,1024,1536,2048].includes(jit);
+    args.push('-accel', mapAcceleratorArg(accelerator) + (cache ? `,tb-size=${jit}` : ''));
     const tokenizedUserArgs = tokenizeUserArgs(machine.advanced?.qemu_args || '');
     const { passthroughArgs, userNetdevExtras, cpuModel: legacyCpu } = splitAdvancedUserArgs(tokenizedUserArgs);
     const android = host.platform === 'android';
@@ -596,6 +599,8 @@ class QemuCommandBuilder {
       args.push('-usb');
     }
 
+    // macOS and Linux PC guests already have -usb. Keep their device layout
+    // stable so installing a new host build does not invalidate VM snapshots.
     if ((android || host.platform==='win32') && !passthroughArgs.some(a=>/xhci|ehci/.test(a))) {
       if (['x86_64','i386'].includes(guestArch) && isX86MachineType(machineType)) {
         args.push('-device',machine.template?.key==='win11'?'qemu-xhci,id=snxhci':'usb-ehci,id=snehci');

@@ -22,12 +22,12 @@ for path in ('/setup.exe', '/bin/SanakaTools.exe'):
     optional = offset + 24
     if struct.unpack_from('<HH', pe, optional+48) > (5, 0) or any(pe[optional+208:optional+216]) or b'mscoree.dll' in pe.lower():
         raise ValueError('Expected a native Windows 2000 compatible executable: ' + path)
+
 with TemporaryDirectory(dir=target.parent) as temp:
     staged = Path(temp) / target.name
     disc = pycdlib.PyCdlib()
     disc.new(interchange_level=3, joliet=3, vol_ident='SANAKA_TOOLS')
-    for name in ('bin',):
-        disc.add_directory('/'+name.upper(), joliet_path='/'+name)
+    disc.add_directory('/BIN', joliet_path='/bin')
     for name,(short,data) in files.items():
         disc.add_fp(BytesIO(data),len(data),iso_path='/'+short+';1',joliet_path=name)
     disc.write(str(staged))

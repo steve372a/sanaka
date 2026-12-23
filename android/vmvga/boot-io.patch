@@ -1,52 +1,248 @@
 --- a/block/file-posix.c
 +++ b/block/file-posix.c
-@@ -153,6 +153,8 @@
-     int fd;
+@@ -154,6 +154,14 @@
      int64_t boot_until;
      uint64_t boot_end;
-+    int64_t sn_retry_after[2];
-+    bool sn_local_io;
      unsigned boot_hints;
++    bool sn_local_io;
++    QemuSpin sn_lock;
++    struct SnBatch *sn_pending;
++    int64_t sn_retry_after[2];
++    unsigned sn_active;
++    uint64_t sn_end[2];
++    unsigned sn_seq[2];
++    uint64_t sn_merged, sn_inline, sn_async, sn_prefetched;
      bool use_lock;
      int type;
-@@ -831,6 +833,8 @@
+     int open_flags;
+@@ -831,6 +839,15 @@
  
      bs->supported_zero_flags = BDRV_REQ_MAY_UNMAP | BDRV_REQ_NO_FALLBACK;
      if (S_ISREG(st.st_mode)) {
-+        s->sn_local_io = s->type == FTYPE_FILE &&
++        s->sn_local_io = !device && s->type == FTYPE_FILE &&
++            !g_str_has_prefix(filename, "/dev/") &&
++            !g_str_has_prefix(filename, "/proc/") &&
++            !g_str_has_prefix(filename, "/storage/") &&
++            !g_str_has_prefix(filename, "/mnt/") &&
 +            g_strcmp0(g_getenv("SANAKA_LOCAL_IO"), "0") != 0;
++        if (s->sn_local_io) {
++            qemu_spin_init(&s->sn_lock);
++        }
          if (st.st_size >= 8 * MiB && !s->needs_alignment) {
              s->boot_until = g_get_monotonic_time() + 90 * G_USEC_PER_SEC;
          }
-@@ -2626,7 +2630,30 @@
+@@ -2569,6 +2586,164 @@
+ }
+ #endif
+ 
++/* One worker owns the head. Only consecutive, already outstanding requests
++ * can join it before that worker starts. No timer, delayed writeback or early
++ * completion. Each waiter keeps its original iov alive until completion. */
++typedef struct SnBatch {
++    BDRVRawState *state;
++    RawPosixAIOData io;
++    struct iovec vec[128];
++    Coroutine *waiters[7];
++    int *results[7];
++    unsigned count;
++} SnBatch;
++
++static void sn_barrier(BDRVRawState *s)
++{
++    if (s->sn_local_io) {
++        qemu_spin_lock(&s->sn_lock);
++        s->sn_pending = NULL;
++        qemu_spin_unlock(&s->sn_lock);
++    }
++}
++
++static int sn_worker(void *arg)
++{
++    SnBatch *b = arg;
++    BDRVRawState *s = b->state;
++    qemu_spin_lock(&s->sn_lock);
++    if (s->sn_pending == b) {
++        s->sn_pending = NULL;
++    }
++    qemu_spin_unlock(&s->sn_lock);
++    if (!b->count) {
++        return handle_aiocb_rw(&b->io);
++    }
++    /* Advance only the private iovec copy on short I/O. Never replay a
++     * partial batch. At EOF, match the raw driver zero-fill convention. */
++    sanaka_boot_affinity(true);
++    while (b->io.aio_nbytes) {
++        /* Android NDK API 24+ exports both calls even when the cross-build
++         * configure probe for CONFIG_PREADV did not run. */
++#if defined(__ANDROID__) && __ANDROID_API__ >= 24
++        ssize_t n = RETRY_ON_EINTR(b->io.aio_type == QEMU_AIO_WRITE ?
++            pwritev(b->io.aio_fildes, b->io.io.iov, b->io.io.niov, b->io.aio_offset) :
++            preadv(b->io.aio_fildes, b->io.io.iov, b->io.io.niov, b->io.aio_offset));
++        if (n == -1) {
++            n = -errno;
++        }
++#else
++        ssize_t n = handle_aiocb_rw_vector(&b->io);
++#endif
++        if (n == -ENOSYS) {
++            return handle_aiocb_rw(&b->io);
++        }
++        if (n < 0) {
++            return n;
++        }
++        if (!n) {
++            if (b->io.aio_type == QEMU_AIO_WRITE) {
++                return -EIO;
++            }
++            iov_memset(b->io.io.iov, b->io.io.niov, 0, 0, b->io.aio_nbytes);
++            break;
++        }
++        if (n == b->io.aio_nbytes) {
++            break;
++        }
++        unsigned int count = b->io.io.niov;
++        iov_discard_front(&b->io.io.iov, &count, n);
++        b->io.io.niov = count;
++        b->io.aio_offset += n;
++        b->io.aio_nbytes -= n;
++    }
++    return 0;
++}
++
++static int coroutine_fn sn_queued(BDRVRawState *s, RawPosixAIOData *io)
++{
++    SnBatch batch, *tail;
++    int ret = -EINPROGRESS;
++    qemu_spin_lock(&s->sn_lock);
++    tail = s->sn_pending;
++    if (tail && tail->io.aio_type == io->aio_type &&
++        tail->io.aio_fildes == io->aio_fildes &&
++        tail->io.aio_offset + tail->io.aio_nbytes == io->aio_offset &&
++        tail->io.aio_nbytes + io->aio_nbytes <= MiB &&
++        tail->io.io.niov + io->io.niov <= ARRAY_SIZE(tail->vec) &&
++        tail->count < ARRAY_SIZE(tail->waiters)) {
++        memcpy(tail->vec + tail->io.io.niov, io->io.iov,
++               io->io.niov * sizeof(struct iovec));
++        tail->io.io.niov += io->io.niov;
++        tail->io.aio_nbytes += io->aio_nbytes;
++        tail->results[tail->count] = &ret;
++        tail->waiters[tail->count++] = qemu_coroutine_self();
++        s->sn_merged++;
++        qemu_spin_unlock(&s->sn_lock);
++        qemu_coroutine_yield();
++        return ret;
++    }
++    batch.state = s;
++    batch.io = *io;
++    batch.count = 0;
++    memcpy(batch.vec, io->io.iov, io->io.niov * sizeof(struct iovec));
++    batch.io.io.iov = batch.vec;
++    s->sn_pending = &batch;
++    qemu_spin_unlock(&s->sn_lock);
++    ret = raw_thread_pool_submit(sn_worker, &batch);
++    for (unsigned i = 0; i < batch.count; i++) {
++        *batch.results[i] = ret;
++        aio_co_wake(batch.waiters[i]);
++    }
++    return ret;
++}
++
++static int coroutine_fn sn_submit(BDRVRawState *s, RawPosixAIOData *io, int flags)
++{
++    bool write = io->aio_type == QEMU_AIO_WRITE;
++    uint64_t bytes = io->aio_nbytes;
++    int ret;
++    if (!s->sn_local_io || s->needs_alignment || flags ||
++        (s->open_flags & (O_DIRECT | O_SYNC | O_DSYNC)) ||
++        (!write && io->aio_type != QEMU_AIO_READ) || !bytes ||
++        io->io.niov <= 0 || io->io.niov > 128) {
++        sn_barrier(s);
++        return raw_thread_pool_submit(handle_aiocb_rw, io);
++    }
++    int64_t start = g_get_monotonic_time();
++    uint64_t end = io->aio_offset + bytes;
++    qemu_spin_lock(&s->sn_lock);
++    unsigned seq = s->sn_end[write] == io->aio_offset ?
++                   MIN(8u, s->sn_seq[write] + 1) : 0;
++    s->sn_end[write] = end;
++    s->sn_seq[write] = seq;
++    qemu_spin_unlock(&s->sn_lock);
++    unsigned active = qatomic_fetch_inc(&s->sn_active);
++    /* Uncontended short requests avoid a worker wakeup. A slow operation
++     * or concurrent traffic switches back to QEMU's elastic worker pool. */
++    if (!active && seq >= 2 && bytes >= 32 * KiB && bytes <= 128 * KiB &&
++        io->io.niov <= 32 &&
++        start >= qatomic_read(&s->sn_retry_after[write])) {
++        qatomic_inc(&s->sn_inline);
++        ret = handle_aiocb_rw(io);
++        int64_t finish = g_get_monotonic_time();
++        if (finish - start > 800 || ret < 0) {
++            qatomic_set(&s->sn_retry_after[write], finish + 100000);
++        }
++    } else {
++        qatomic_inc(&s->sn_async);
++        ret = sn_queued(s, io);
++    }
++    qatomic_dec(&s->sn_active);
++    if (!write && !ret && bytes >= 4096 && seq >= 3 &&
++        (io->aio_offset >> 20) != (end >> 20) &&
++        (start >= s->boot_until || qatomic_read(&s->boot_hints) >= 128)) {
++        qatomic_inc(&s->sn_prefetched);
++        posix_fadvise(io->aio_fildes, end, 512 * KiB, POSIX_FADV_WILLNEED);
++    }
++    return ret;
++}
++
+ static int coroutine_fn GRAPH_RDLOCK
+ raw_co_prw(BlockDriverState *bs, int64_t *offset_ptr, uint64_t bytes,
+            QEMUIOVector *qiov, int type, int flags)
+@@ -2627,7 +2802,7 @@
      };
  
      assert(qiov->size == bytes);
 -    ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
-+    /* Short, buffered Android file requests often complete faster than a
-+     * worker wakeup. Keep the normal file handler (including EINTR, EOF and
-+     * short I/O), all block-layer ordering, and the FUA path below. Never
-+     * retry an operation after a partial write. Back off independently per
-+     * direction if the filesystem starts blocking the event loop. */
-+    bool writing = type == QEMU_AIO_WRITE;
-+    if (s->sn_local_io && !s->needs_alignment &&
-+        !(s->open_flags & (O_DIRECT | O_SYNC | O_DSYNC)) &&
-+        (writing || type == QEMU_AIO_READ) && bytes &&
-+        bytes <= (writing ? 64 : 128) * KiB && qiov->niov <= 32 &&
-+        !(flags & BDRV_REQ_FUA)) {
-+        int64_t start = g_get_monotonic_time();
-+        if (start >= qatomic_read(&s->sn_retry_after[writing])) {
-+            ret = handle_aiocb_rw(&acb);
-+            int64_t end = g_get_monotonic_time();
-+            if (end - start > 1500 || ret < 0) {
-+                qatomic_set(&s->sn_retry_after[writing], end + 100000);
-+            }
-+        } else {
-+            ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
-+        }
-+    } else {
-+        ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
-+    }
++    ret = sn_submit(s, &acb, flags);
      if (ret == 0 && (flags & BDRV_REQ_FUA)) {
          /* TODO Use pwritev2() instead if it's available */
          ret = bdrv_co_flush(bs);
+@@ -2706,6 +2881,7 @@
+         return laio_co_submit(s->fd, 0, NULL, QEMU_AIO_FLUSH, 0, 0);
+     }
+ #endif
++    sn_barrier(s);
+     return raw_thread_pool_submit(handle_aiocb_flush, &acb);
+ }
+ 
+@@ -2713,6 +2889,14 @@
+ {
+     BDRVRawState *s = bs->opaque;
+ 
++    if (s->sn_local_io) {
++        if (g_getenv("SANAKA_IO_STATS")) {
++            fprintf(stderr, "SanakaIO inline=%" PRIu64 " async=%" PRIu64
++                    " joined=%" PRIu64 " ahead=%" PRIu64 "\n",
++                    s->sn_inline, s->sn_async, s->sn_merged, s->sn_prefetched);
++        }
++        qemu_spin_destroy(&s->sn_lock);
++    }
+     if (s->fd >= 0) {
+ #if defined(CONFIG_BLKZONED)
+         g_free(bs->wps);
+--- a/block/qcow2.c
++++ b/block/qcow2.c
+@@ -981,6 +981,15 @@
+     *l2_cache_entry_size = qemu_opt_get_size(
+         opts, QCOW2_OPT_L2_CACHE_ENTRY_SIZE, s->cluster_size);
+ 
++    /* Respect every explicit cache option. Keep the default for small
++     * images. 64 KiB clusters map 2 GiB per refcount block at 16 bits. */
++    if (!combined_cache_size_set && !l2_cache_size_set &&
++        !refcount_cache_size_set && !l2_cache_entry_size_set &&
++        virtual_disk_size >= 16ULL * GiB && s->cluster_size <= 64 * KiB &&
++        g_strcmp0(g_getenv("SANAKA_LOCAL_IO"), "0") != 0) {
++        *refcount_cache_size = MIN(16 * s->cluster_size, MiB);
++        l2_cache_max_setting = MAX(l2_cache_max_setting, 48 * MiB);
++    }
+     *l2_cache_size = MIN(max_l2_cache, l2_cache_max_setting);
+ 
+     if (combined_cache_size_set) {

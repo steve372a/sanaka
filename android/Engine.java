@@ -148,7 +148,13 @@ final class Engine {
         if(output==null)pb.redirectError(new File(home,"maintenance.log")); // stdout is private QMP
         else pb.redirectErrorStream(true).redirectOutput(output);
         Map<String,String> env = pb.environment();
-        if(cores!=null && output==log && binary.startsWith("qemu-system-"))cores.configure(env);
+        if(cores!=null && output==log && binary.startsWith("qemu-system-")){
+            cores.configure(env);
+            if(binary.equals(X86_64) || binary.equals("qemu-system-i386")){
+                env.put("SANAKA_HOT_TB","1");
+                env.put("SANAKA_HOT_FILE",new File(home,binary+"-hot-v2.bin").getPath());
+            }
+        }
         env.put("LD_LIBRARY_PATH", lib + ":" + links);
         env.remove("SANAKA_RENDERER");
         if(openGL && binary.equals(X86_64) && usesVmvga(args)) env.put("SANAKA_RENDERER","opengl");
@@ -264,7 +270,15 @@ final class Engine {
                     if(!supportsMachine(arch,v))throw new IOException("机器类型与 "+arch+" 架构不匹配，请检查硬件设置");
                     ok=true;
                     break;
-                case "-accel":ok=v.matches("tcg(,thread=(multi|single))?");break;
+                case "-accel":
+                    ok=v.matches("tcg(,thread=(multi|single))?(,tb-size=(128|256|512|768|1024|1536|2048))?");
+                    if(ok && !v.contains("tb-size=")){
+                        android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();
+                        context.getSystemService(android.app.ActivityManager.class).getMemoryInfo(info);
+                        long free=(info.availMem-info.threshold)>>20;
+                        v+=",tb-size="+(free<1024?128:free<2048?256:free<4096?512:1024);
+                    }
+                    break;
                 case "-cpu":case "-vga":case "-boot":case "-rtc":case "-global":case "-icount":
                     ok=v.matches("[a-zA-Z0-9_.,=+:-]+(?: [a-zA-Z0-9_.,=+:-]+)*");break;
                 case "-device":ok=(v.equals(VMVGA) && arch.matches("x86_64|i386") && hasVmvga()) || v.matches("(intel-hda|hda-duplex|virtio-sound-pci|AC97|sb16|usb-tablet|usb-mouse|usb-kbd|usb-ehci|qemu-xhci|virtio-gpu-pci|virtio-vga|ide-cd|ide-hd|scsi-hd|scsi-cd|virtio-blk-pci|mptsas1068|spapr-vscsi|virtio-scsi-pci|ich9-ahci|pcnet|e1000e?|rtl8139|virtio-net-pci|ne2k_pci|vmxnet3|floppy)(,[a-zA-Z0-9_.,=+:-]+)?");break;
@@ -296,6 +310,7 @@ final class Engine {
     VmSnapshots.Session snapshots;
     CoreAllocation cores;
     private GuestAudio audio;
+    RemotePcm remoteAudio(){return audio==null?null:audio.remote;}
     void closeAudio(){if(audio!=null)audio.close();}
     private boolean openGL;
     private long measureRenderer(String renderer) throws InterruptedException {

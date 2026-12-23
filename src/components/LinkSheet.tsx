@@ -8,6 +8,7 @@ declare global {
   interface Window {
     sanakaLink?: {
       call: (request: Request) => Promise<unknown>;
+      subscribeAudio?: (cb: (value: Uint8Array | 'ready' | 'lost' | 'off' | 'unsupported') => void) => () => void;
       subscribe: (cb: (s: string) => void) => () => void;
       files: (
         fn: (e: { id: string; message: string; progress?: { done: number; total: number } }) => void
@@ -29,10 +30,12 @@ export async function link<T>(action: string, fields: Request = {}): Promise<T> 
 export function Sheet({
   children,
   close,
+  workspace = false,
   full = false
 }: {
   children: ReactNode;
   close: () => void;
+  workspace?: boolean;
   full?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -52,9 +55,11 @@ export function Sheet({
   }, []);
   return createPortal(
     <dialog
-      className={'link-sheet' + (full ? ' link-full' : '')}
+      className={workspace ? 'remote-workspace' : 'link-sheet' + (full ? ' link-full' : '')}
       ref={ref}
       onCancel={(e) => {
+        // React also delivers cancel from a child dialog rendered via a portal.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         close();
       }}

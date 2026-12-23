@@ -1,0 +1,31 @@
+.live-toggle.console-dropdown__item { display:flex; align-items:center; gap:10px; }
+.live-toggle > span { margin-left:auto; width:30px; height:18px; border-radius:12px; background:currentColor; transition:background .2s; }
+.live-toggle[aria-checked=false] > span { opacity:.48; }
+.live-toggle[aria-checked=true] > span { background:#8764d5; }
+.live-toggle > span::after { content:""; display:block; width:12px; height:12px; margin:3px; border-radius:50%; background:white; box-shadow:0 1px 3px #1a113544; transition:transform .23s cubic-bezier(.2,.82,.3,1); }
+.live-toggle[aria-checked=true] > span::after { transform:translateX(12px); }
+.link-stage { flex:1; position:relative; min-height:0; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:black; }
+.live-stats {
+  position:absolute; z-index:3; left:8px; top:8px; box-sizing:border-box; width:156px; max-width:calc(100% - 16px);
+  padding:6px 9px; border-radius:5px; background:rgba(8,10,14,.8);
+  color:#fafafa; font:400 11px/16px system-ui,sans-serif; text-align:left;
+  pointer-events:none; user-select:none; -webkit-app-region:no-drag; contain:layout paint;
+  opacity:0; transform:translateY(-4px); transition:opacity .16s ease,transform .2s cubic-bezier(.2,.8,.24,1);
+}
+.live-stats[data-visible=true] { opacity:1; transform:none; }
+.live-pair > div,.live-size,.live-usage { display:flex; align-items:baseline; justify-content:space-between; }
+.live-stats b { font:inherit; font-weight:500; }
+.live-stream { color:#92e4ff; }
+.live-system { color:#ffda91; }
+.live-usage span { display:flex; gap:4px; white-space:nowrap; }
+.live-graph { width:100%; height:24px; display:block; overflow:hidden; margin-top:3px; }
+.live-traces { animation:live-scroll .49s linear; }
+@keyframes live-scroll { from { transform:translateX(6px); } to { transform:translateX(0); } }
+.android-console .live-stats { left:max(6px,env(safe-area-inset-left)); }
+@media (max-height:480px), (max-width:480px) {
+  .live-stats { width:145px; padding:5px 7px; font-size:10px; line-height:14px; top:6px; left:6px; }
+  .live-graph { height:20px; margin-top:2px; }
+}
+@media (prefers-reduced-motion:reduce) { .live-stats,.live-toggle > span::after { transition:none; } .live-traces { animation:none; } }
+html[data-reduced-motion=true] .live-traces { animation:none; }
+html[data-reduced-motion=true] .live-stats { transition:none; }

@@ -34,6 +34,19 @@ const baseMachine = {
 };
 
 describe('QemuArgsSync', () => {
+  it('round trips a bounded JIT cache and omits it on hardware accelerators',()=>{
+    const raw='-accel tcg,thread=multi,tb-size=1536';
+    const m=applyControlledEdit(baseMachine,'system.accelerator',raw);
+    expect(m.system).toMatchObject({accelerator:'mttcg',jit_cache_mib:1536});
+    expect(buildArgList(m).map(i=>i.raw)).toContain(raw);
+    const automatic=applyControlledEdit(m,'system.accelerator','-accel tcg,thread=multi');
+    expect(automatic.system).not.toHaveProperty('jit_cache_mib');
+    expect(buildArgList(automatic).map(i=>i.raw)).toContain('-accel tcg,thread=multi');
+    expect(m.system.jit_cache_mib).toBe(1536);
+    expect(applyControlledEdit(m,'system.accelerator','-accel tcg,tb-size=99999')).toBeNull();
+    m.system.accelerator='whpx';
+    expect(buildArgList(m).map(i=>i.raw)).toContain('-accel whpx');
+  });
   it('moves legacy CPU settings into the model field without changing core count', () => {
     const { machine, args } = normalizeCustomArgs(baseMachine, ['-cpu core2duo', '-cpu Haswell,-avx', '-no-reboot']);
     expect(machine.system).toMatchObject({ cpu_model: 'Haswell,-avx', cpu_cores: 2 });

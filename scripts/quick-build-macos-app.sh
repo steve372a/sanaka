@@ -12,7 +12,7 @@ fi
 QEMU_BUILD_DIR="${1:-${SANAKA_QEMU_BUILD_DIR:-$DEFAULT_QEMU_BUILD_DIR}}"
 OUTPUT_ROOT="$REPO_ROOT/release"
 DMG_BACKGROUND="$REPO_ROOT/build/dmg.png"
-CREATE_DMG_BIN="${CREATE_DMG_BIN:-/opt/homebrew/opt/create-dmg/bin/create-dmg}"
+CREATE_DMG_BIN="${CREATE_DMG_BIN:-$(command -v create-dmg || echo /opt/homebrew/opt/create-dmg/bin/create-dmg)}"
 
 resolve_macos_arch() {
   local app_path="$1"
@@ -40,9 +40,10 @@ echo
 cd "$REPO_ROOT"
 bash "$REPO_ROOT/scripts/package-sanaka-macos.sh" "$QEMU_BUILD_DIR"
 
-APP_PATH="$(find "$OUTPUT_ROOT" -type d -name 'Sanaka.app' | head -n 1)"
+source "$REPO_ROOT/scripts/lib/mac-app.sh"
+APP_PATH="$(sanaka_mac_app "$OUTPUT_ROOT")"
 
-if [[ "$APP_PATH" == "" ]]; then
+if [[ ! -d "$APP_PATH" ]]; then
   sanaka_printf_ln "quick_build.app_not_found" "$OUTPUT_ROOT" >&2
   exit 1
 fi

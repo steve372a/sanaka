@@ -1,0 +1,15 @@
+.optical-panel :is(header,footer,.optical-label,.optical-actions) { display:flex;align-items:center;gap:10px }
+.optical-panel header button { background:transparent;font-size:23px;line-height:1 }
+.optical-panel svg { width:25px;height:25px;flex:none;color:var(--primary) }
+.optical-panel .optical-rows { max-height:48dvh;overflow:auto;overscroll-behavior:contain }
+.optical-panel .optical-rows section { box-sizing:border-box;animation:optical-in .28s cubic-bezier(.2,.85,.3,1) }
+.optical-panel .optical-label>div { min-width:0;font-size:15px }
+.optical-panel .optical-label>div>div { color:var(--muted);font-size:13px;overflow-wrap:anywhere }
+.optical-panel .optical-actions { margin-top:10px;gap:6px;flex-wrap:wrap }
+.optical-panel .optical-actions button { padding:7px 13px }
+.optical-panel .optical-remove { margin-left:auto;background:transparent }
+.optical-panel footer { justify-content:space-between;margin-top:14px;position:sticky;bottom:0;background:var(--surface-container) }
+.optical-panel p[role=alert] { color:var(--danger,#c34040) }
+@keyframes optical-in { from { opacity:0;transform:translateY(9px) } }
+@media(max-height:480px){.optical-panel .optical-rows {max-height:none}.optical-panel footer{bottom:-2px;padding:6px 0}}
+@media(prefers-reduced-motion:reduce){.optical-panel .optical-rows section{animation:none}}

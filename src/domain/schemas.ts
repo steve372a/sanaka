@@ -138,6 +138,7 @@ export const sakaMachineSchema = z.object({
     uefi: z.boolean().default(false),
     memory_mib: z.number().int().min(64).max(262144).default(2048),
     cpu_cores: z.number().int().min(1).max(64).default(2),
+    jit_cache_mib: z.number().int().refine(n => [128,256,512,768,1024,1536,2048].includes(n)).optional(),
     cpu_model: z.string().trim().optional(),
     sound_card: z.string().default('intel-hda')
   }),

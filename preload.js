@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('sanakaLink', {
     return unsubscribe;
   },
   files: cb=>on('sanaka:files',cb),
+  subscribeAudio: cb => on('sanaka:pcm',cb),
   subscribe: cb => on('sanaka:stream',cb)
 });
 contextBridge.exposeInMainWorld('electronAPI', {

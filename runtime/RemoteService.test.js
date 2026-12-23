@@ -22,6 +22,7 @@ it('pairs only after approval, tunnels a screen, revokes sessions on stop', asyn
   const port = tmp.address().port;
   tmp.close();
   await once(tmp, 'close');
+  const sound = [];
   let allow = false,
     frames = '';
   const host = new RemoteService({
@@ -32,6 +33,7 @@ it('pairs only after approval, tunnels a screen, revokes sessions on stop', asyn
   });
   const peer = new RemoteService({
     port,
+    emitAudio: (value) => sound.push(value),
     emit: (chunk) => {
       if (chunk !== 'open') frames += Buffer.from(chunk, 'base64').toString();
     }
@@ -52,6 +54,7 @@ it('pairs only after approval, tunnels a screen, revokes sessions on stop', asyn
     await peer.request({ action: 'screen' });
     await peer.request({ action: 'input', data: Buffer.from('keys').toString('base64') });
     await expect.poll(() => frames).toBe('RFB 003.008\nkeys');
+    expect(sound).toEqual(['unsupported']);
     await peer.request({ action: 'leave' });
     expect(host.sessions.size).toBe(0);
     expect(host.state().phones).toEqual([]);

@@ -177,6 +177,10 @@ class WebModeService {
   async #handleRequest(request, response) {
     const url = new URL(request.url || '/', `http://${this.host}:${this.boundPort || this.port || 80}`);
 
+    if (url.pathname === '/api/device-stats' && request.method === 'GET') {
+      this.#writeJson(response, 200, require('./DeviceStats').deviceStats());
+      return;
+    }
     if (url.pathname === '/api/status') {
       const payload = await this.#buildStatusPayload();
       this.#writeJson(response, 200, payload);
@@ -267,11 +271,12 @@ class WebModeService {
 
       wsServer.handleUpgrade(request, socket, head, (clientSocket) => {
         const targetSocket = new WebSocket(`ws://127.0.0.1:${port}`);
-        const pair = { clientSocket, targetSocket };
+        const pair = { clientSocket, targetSocket, displayPort: port };
         this.socketPairs.add(pair);
 
         const dispose = () => {
-          this.socketPairs.delete(pair);
+          if (!this.socketPairs.delete(pair)) return;
+          this.emit('display-viewers', { port, count: this.#viewerCount(port) });
           if (clientSocket.readyState === WebSocket.OPEN || clientSocket.readyState === WebSocket.CONNECTING) {
             try {
               clientSocket.close();
@@ -289,6 +294,7 @@ class WebModeService {
         };
 
         targetSocket.on('open', () => {
+          this.emit('display-viewers', { port, count: this.#viewerCount(port) });
           clientSocket.on('message', (data, isBinary) => {
             if (targetSocket.readyState === WebSocket.OPEN) {
               targetSocket.send(data, { binary: isBinary });
@@ -339,6 +345,14 @@ class WebModeService {
     }
   }
 
+  #viewerCount(port) {
+    let count = 0;
+    for (const pair of this.socketPairs) {
+      if (pair.displayPort === port && pair.targetSocket.readyState === WebSocket.OPEN) count++;
+    }
+    return count;
+  }
+
   #handleEvents(response) {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -347,6 +361,14 @@ class WebModeService {
     });
     response.write('\n');
     this.clients.add(response);
+    // EventSource may start after the display socket or resume after a network change.
+    const counts = {};
+    for (const pair of this.socketPairs) {
+      if (pair.displayPort && pair.targetSocket.readyState === WebSocket.OPEN) {
+        counts[pair.displayPort] = (counts[pair.displayPort] || 0) + 1;
+      }
+    }
+    response.write(`event: display-viewers\ndata: ${JSON.stringify({ counts })}\n\n`);
     response.on('close', () => {
       this.clients.delete(response);
     });
@@ -888,6 +910,8 @@ class WebModeService {
 (() => {
   const contract = ${contractJson};
   let sharedEventSource = null;
+  // A page may already subscribe to runtime events before opening its console.
+  const displayCounts = new Map();
   const eventListeners = new Map();
 
   function rewriteWebSocketUrl(input) {
@@ -919,6 +943,14 @@ class WebModeService {
 
     if (!sharedEventSource) {
       sharedEventSource = new EventSource('./api/events');
+      sharedEventSource.addEventListener('display-viewers', event => {
+        const data = JSON.parse(event.data);
+        if (data.counts) {
+          displayCounts.clear();
+          for (const [port, count] of Object.entries(data.counts)) displayCounts.set(Number(port), count);
+        } else if (data.count) displayCounts.set(data.port, data.count);
+        else displayCounts.delete(data.port);
+      });
     }
 
     const listener = (event) => {
@@ -949,6 +981,7 @@ class WebModeService {
       }
       if (eventListeners.size === 0) {
         sharedEventSource.close();
+        displayCounts.clear();
         sharedEventSource = null;
       }
     };
@@ -997,6 +1030,13 @@ class WebModeService {
   window.electronAPI = bindNode(contract);
   window.sanakaWebAPI = {
     isWebMode: true,
+    onDisplayViewers(port, callback) {
+      callback(displayCounts.get(port) || 0);
+      return on('display-viewers', (event) => {
+        if (event?.counts) callback(event.counts[port] || 0);
+        else if (event?.port === port) callback(event.count);
+      });
+    },
     files: {
       async list(machineRef, directory = '') {
         const query = new URLSearchParams({ machine: machineRef, directory });

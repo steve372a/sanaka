@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppStoreProvider, useAppStore } from './AppStore';
@@ -221,6 +221,27 @@ describe('AppStore startMachine', () => {
   beforeEach(() => {
     mockElectronApi();
     delete document.body.dataset.transitionAction;
+  });
+
+  it.each([
+    ['darwin', '/tmp/', '.saka'], ['linux', '/tmp/', ''], ['win32', 'C:\\VMs\\', '']
+  ])('renames and duplicates using host metadata on %s', async (platform, parent, ext) => {
+    const {app, files} = window.electronAPI;
+    vi.mocked(app.getMetadata).mockResolvedValue({...await app.getMetadata(), platform});
+    const {result} = renderHook(() => useAppStore(), {wrapper: AppStoreProvider});
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const original = `${parent}Windows Dev Box${ext}`;
+    await act(async () => {
+      expect(await result.current.duplicateMachine(original)).toBe(false);
+      expect(files.copyPath).not.toHaveBeenCalled();
+      vi.mocked(files.pathExists).mockResolvedValue(false);
+      expect(await result.current.renameMachine(original, '../escape')).toBe(false);
+      expect(files.renamePath).not.toHaveBeenCalled();
+      expect(await result.current.duplicateMachine(original)).toBe(true);
+      expect(files.copyPath).toHaveBeenCalledWith(original, `${parent}Windows Dev Box Copy${ext}`);
+      expect(await result.current.renameMachine(original, '工作机')).toBe(true);
+      expect(files.renamePath).toHaveBeenCalledWith(original, `${parent}工作机${ext}`);
+    });
   });
 
   it('saves a dirty machine before starting so runtime reads the updated accelerator', async () => {

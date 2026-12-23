@@ -22,6 +22,9 @@ final class CoreAllocation {
     private CoreTopology topology;
     private SortedSet<Integer> actual=new TreeSet<>();
     private ScheduledFuture<?> watch;
+    private long coolAfter,ecoUntil;
+    private enum Limit { NONE, SYSTEM, ECO }
+    private int duration(){return prefs.getInt("hint-minutes",5);}
     private java.lang.Process child;
 
     CoreAllocation(Context c,String machine){
@@ -29,24 +32,35 @@ final class CoreAllocation {
         prefs=context.getSharedPreferences("cpu-policy",0);
         topology=new CoreTopology(CoreTopology.available());
     }
-    private boolean limited(){
+    private Limit limit(){
         try{
             PowerManager power=context.getSystemService(PowerManager.class);
-            return power.isPowerSaveMode() || (Build.VERSION.SDK_INT>=29 &&
-                power.getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_MODERATE);
-        }catch(RuntimeException ignored){return false;}
+            long now=android.os.SystemClock.elapsedRealtime();
+            int thermal=Build.VERSION.SDK_INT>=29?power.getCurrentThermalStatus():0;
+            if(thermal>=PowerManager.THERMAL_STATUS_MODERATE)coolAfter=now+15000;
+            if(thermal>=PowerManager.THERMAL_STATUS_SEVERE)ecoUntil=now+15000;
+            if(power.isPowerSaveMode() || now<ecoUntil)return Limit.ECO;
+            return now<coolAfter?Limit.SYSTEM:Limit.NONE;
+        }catch(RuntimeException ignored){return Limit.NONE;}
     }
     private String preset(){return prefs.getString("mode","high");}
     private String selection(){return id.isEmpty()?"":prefs.getString("vm."+id,"");}
-    private SortedSet<Integer> target(String mode,String manual,boolean limited){
-        if(manual.isEmpty())return topology.preset(limited?"eco":mode);
+    private SortedSet<Integer> target(String mode,String manual,Limit limit){
+        if(manual.isEmpty()){
+            if(limit==Limit.ECO || mode.equals("eco"))return topology.economy;
+            // Moderate thermal pressure suspends hints. Let the OS balance
+            // vCPUs, audio and display within its current allowed CPU set.
+            return limit==Limit.SYSTEM?topology.allowed:topology.preset(mode);
+        }
         SortedSet<Integer> ids=CoreTopology.parse(manual);
         ids.retainAll(topology.allowed);
         return ids.isEmpty()?topology.allowed:ids;
     }
     void configure(Map<String,String> env){
+        Limit limit=limit();
+        env.put("SANAKA_HINT_MINUTES",Integer.toString(limit==Limit.NONE?duration():-1));
         env.put("SANAKA_CORE_SOCKET",endpoint);
-        env.put("SANAKA_CORE_LIST",TextUtils.join(",",target(preset(),selection(),limited())));
+        env.put("SANAKA_CORE_LIST",TextUtils.join(",",target(preset(),selection(),limit)));
     }
     void start(java.lang.Process vm){
         worker.execute(()->{
@@ -60,7 +74,12 @@ final class CoreAllocation {
     private void verify(){
         if(!child.isAlive())return;
         // Android can reset thread affinity even when the saved CPU list is unchanged.
-        try{refresh();apply(target(preset(),selection(),limited()));}
+        try{
+            refresh();
+            String manual=selection();
+            Limit reduced=limit();
+            apply(target(preset(),manual,reduced),manual.isEmpty(),reduced);
+        }
         catch(Exception ignored){actual.clear();}
     }
     void stop(){
@@ -73,14 +92,18 @@ final class CoreAllocation {
         SortedSet<Integer> ids=CoreTopology.available();
         if(!ids.equals(topology.allowed))topology=new CoreTopology(ids);
     }
-    private boolean apply(Set<Integer> ids){
+    private boolean apply(Set<Integer> ids,boolean automatic,Limit reduced){
         String list=TextUtils.join(",",ids);
         actual.clear();
         if(list.isEmpty() || !child.isAlive())return false;
+        if(automatic && reduced==Limit.NONE && topology.grouped){
+            int peak=CoreTopology.uniquePeak(ids,topology.frequency);
+            if(peak>=0)list+="/"+peak;
+        }
         try(LocalSocket socket=new LocalSocket()){
             socket.connect(new LocalSocketAddress(endpoint,LocalSocketAddress.Namespace.ABSTRACT));
             socket.setSoTimeout(1000);
-            socket.getOutputStream().write((list+"\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().write((list+":"+(reduced==Limit.NONE?duration():-1)+"\n").getBytes(StandardCharsets.US_ASCII));
             String line=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII)).readLine();
             if(line==null || line.indexOf(',')<1)return false;
             actual=CoreTopology.parse(line.substring(line.indexOf(',')+1));
@@ -96,8 +119,13 @@ final class CoreAllocation {
         return session.update(data,!id.isEmpty()).toString();
     }
     private JSONObject update(JSONObject data,boolean console)throws Exception{
+        if(data.has("minutes")){
+            int minutes=data.getInt("minutes");
+            if(console || !Arrays.asList(3,5,10,15,30,60,0).contains(minutes))throw new IOException("无效的性能保持时间");
+            prefs.edit().putInt("hint-minutes",minutes).apply();
+        }
         String mode=preset(),manual=selection();
-        boolean reduced=limited();
+        Limit reduced=limit();
         boolean save=console?data.has("manual"):data.has("mode");
         if(save && console){
             String value=data.getString("manual");
@@ -109,17 +137,18 @@ final class CoreAllocation {
             if(!mode.matches("eco|high|max"))throw new IOException("请选择有效的性能模式");
         }
         SortedSet<Integer> wanted=target(mode,manual,reduced);
-        boolean verified=child==null || apply(wanted);
+        boolean verified=child==null || apply(wanted,manual.isEmpty(),reduced);
         if(save && console && !verified){
-            apply(target(preset(),selection(),reduced));
+            apply(target(preset(),selection(),reduced),selection().isEmpty(),reduced);
             throw new IOException("系统未允许所选核心或虚拟机暂时无响应，未保存本次更改");
         }
         if(save)prefs.edit().putString(console?"vm."+id:"mode",console?manual:mode).apply();
         JSONArray cpus=new JSONArray();
         for(int n:topology.allowed)cpus.put(new JSONObject().put("id",n).put("khz",topology.frequency.get(n)));
-        return new JSONObject().put("cpus",cpus).put("grouped",topology.grouped).put("mode",mode)
-            .put("manual",new JSONArray(CoreTopology.parse(manual))).put("limited",reduced)
-            .put("preview",new JSONArray(topology.preset(reduced?"eco":mode)))
+        return new JSONObject().put("minutes",duration()).put("cpus",cpus).put("grouped",topology.grouped).put("mode",mode)
+            .put("manual",new JSONArray(CoreTopology.parse(manual))).put("limited",reduced!=Limit.NONE)
+            .put("systemScheduling",reduced==Limit.SYSTEM && !mode.equals("eco"))
+            .put("preview",new JSONArray(target(mode,"",reduced)))
             .put("actual",new JSONArray(actual)).put("verified",verified);
     }
 }

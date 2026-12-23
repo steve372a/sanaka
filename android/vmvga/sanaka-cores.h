@@ -3,6 +3,8 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/un.h>
+// -1 suspends hints during thermal throttling. 0 keeps the session alive.
+int sanaka_hint_minutes = 5;
 
 static bool sn_parse_cpus(char *list, cpu_set_t *set)
 {
@@ -19,8 +21,10 @@ static bool sn_parse_cpus(char *list, cpu_set_t *set)
 
 /* The controller does no guest work and keeps the OS's original cpuset.
  * New workers inherit their creator's mask. Verify existing threads too. */
-static int sn_apply_cpus(cpu_set_t *wanted, cpu_set_t *actual)
+static int sn_apply_cpus(cpu_set_t *wanted, cpu_set_t *actual, int peak)
 {
+    cpu_set_t io = *wanted;
+    if (peak >= 0 && peak < CPU_SETSIZE && CPU_COUNT(wanted) >= 4) CPU_CLR(peak, &io);
     DIR *tasks = opendir("/proc/self/task");
     if (!tasks) return -1;
     struct dirent *entry;
@@ -29,15 +33,19 @@ static int sn_apply_cpus(cpu_set_t *wanted, cpu_set_t *actual)
         int tid = atoi(entry->d_name);
         cpu_set_t check;
         if (tid <= 0 || tid == gettid()) continue;
+        /* Keep the unique peak available to TCG. Only constrain the main I/O
+         * loop, never newly discovered vCPUs, GPU threads or manual masks. */
+        cpu_set_t *target = tid == getpid() ? &io : wanted;
         if (sched_getaffinity(tid, sizeof(check), &check) ||
-            (!CPU_EQUAL(&check, wanted) &&
-             (sched_setaffinity(tid, sizeof(*wanted), wanted) ||
+            (!CPU_EQUAL(&check, target) &&
+             (sched_setaffinity(tid, sizeof(*target), target) ||
               sched_getaffinity(tid, sizeof(check), &check)))) {
             if (errno != ESRCH) failed++;
             continue;
         }
+        if (!CPU_EQUAL(target, &check)) failed++;
         if (!count) *actual = check;
-        else if (!CPU_EQUAL(actual, &check)) failed++;
+        else CPU_OR(actual, actual, &check);
         count++;
     }
     closedir(tasks);
@@ -73,10 +81,25 @@ static void *sn_core_loop(void *arg)
         int threads = -1;
         if (n && line[n-1] == '\n') {
             line[n-1] = 0;
+            char *policy = strchr(line, ':');
+            if (policy) {
+                *policy++ = 0;
+                int minutes = atoi(policy);
+                if (minutes >= -1 && minutes <= 60) {
+                    qatomic_set(&sanaka_hint_minutes, minutes);
+                }
+            }
+            char *suffix = strchr(line, '/');
+            int peak = -1;
+            if (suffix) {
+                *suffix++ = 0;
+                cpu_set_t single;
+                if (sn_parse_cpus(suffix, &single) && CPU_COUNT(&single) == 1) peak = atoi(suffix);
+            }
             if (sn_parse_cpus(line, &wanted)) {
-                threads = sn_apply_cpus(&wanted, &actual);
+                threads = sn_apply_cpus(&wanted, &actual, peak);
                 if (threads < 0 && !sched_getaffinity(0, sizeof(wanted), &wanted)) {
-                    sn_apply_cpus(&wanted, &actual);
+                    sn_apply_cpus(&wanted, &actual, -1);
                 }
             }
         }

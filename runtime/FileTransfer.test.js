@@ -65,7 +65,7 @@ it('uses a private per-boot channel, respects pause and separates clipboard cons
   try {
     const channels = [];
     for (const id of ['first', 'second']) {
-      const boot = await prepare({ ...pc, id }, dir, {}, () => {});
+      const boot = await prepare({ ...pc, id }, dir, {}, () => {}, false, 'win32');
       boots.push(boot);
       const file = boot.args[1].split('path=')[1];
       const marker = await fs.readFile(file, 'utf8');
@@ -95,6 +95,68 @@ it('uses a private per-boot channel, respects pause and separates clipboard cons
   } finally {
     for (const boot of boots) boot.dispose();
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['darwin', 'linux'])('offers selected files on demand on %s without drive or clipboard', async platform => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'Sanaka drag '));
+  const id = `guest-${platform}`;
+  const call = (action, start) => request({id, action, x: 0.1, y: 0.3}, {}, runtime, start);
+  const notices = [];
+  const boot = await prepare({...pc, id}, dir, {}, info => notices.push(info), false, platform);
+  try {
+    const marker = await fs.readFile(boot.args[1].split('path=')[1], 'utf8');
+    expect(marker).toMatch(/^SanakaFiles:/);
+    const [port, secret] = marker.split(':')[1].split('-');
+    const send = (route, body, headers = {}) => fetch(`http://127.0.0.1:${port}/${route}`, {
+      headers: {'X-Sanaka': secret, Connection:'close', ...headers}, method: body == null ? 'GET' : 'POST', body
+    });
+    updateClipboard(id, true);
+    expect(await (await send('poll')).text()).toBe('noclip');
+    expect(await call('filesPaste')).toBe(false);
+    let offer;
+    const start = o => { offer=o; o.started=true; };
+    expect(await call('filesDrag',start)).toBe(false);
+    expect(notices.at(-1).message).toContain('更新');
+    const poll = async () => (await send('poll',undefined,{'X-Sanaka-Drag':'1'})).text();
+    expect(await poll()).toBe('noclip');
+    const early = call('filesDrag',start);
+    const stale = (await poll()).split(' ')[1];
+    await call('filesCancelDrag');
+    expect(await early).toBe(false);
+    expect(offer).toBeUndefined();
+    const drag = call('filesDrag',start);
+    const command = await poll();
+    expect(command).toMatch(/^offer [\da-f-]+ 0.1 0.3$/);
+    const token = command.split(' ')[1];
+    expect((await send(`offer/${stale}`, '')).status).toBe(409);
+    const row = (type,name) => `${type} ${Buffer.from(name).toString('base64')}\n`;
+    const body = row('d 0','资料') + row('f 4','资料/文档') + row('f 0','空.txt');
+    expect((await send(`offer/${token}`,body)).ok).toBe(true);
+    expect(await drag).toBe(true);
+    await call('filesCancelDrag'); // native session now owns the mouse
+    expect(offer.signal.aborted).toBe(false);
+    expect(offer.roots.map(r => r.name)).toEqual(['资料','空.txt']);
+    expect(offer.command).toBeNull();
+    const bytes = offer.read(1,0,2);
+    const [op,key,index,range] = (await poll()).split(' ');
+    expect([op,index,range]).toEqual(['slice','1','0:4']);
+    expect(key.split('.')[0]).toBe(token);
+    expect((await send(`slice/${key}`,Buffer.from([0,255,8,7]))).ok).toBe(true);
+    expect(await bytes).toEqual(Buffer.from([0,255]));
+    expect(await offer.read(1,2,2)).toEqual(Buffer.from([8,7]));
+    expect(offer.command).toBeNull();
+    await expect(offer.read(1,3,2)).rejects.toThrow();
+    await call('filesStop');
+    expect(offer.signal.aborted).toBe(true);
+    await call('filesStart');
+    await poll();
+    const empty = call('filesDrag',start);
+    expect((await send(`offer/${(await poll()).split(' ')[1]}`, '')).ok).toBe(true);
+    expect(await empty).toBe(false);
+  } finally {
+    boot.dispose();
+    await fs.rm(dir, {recursive:true, force:true});
   }
 });
 

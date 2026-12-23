@@ -5,6 +5,9 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#if defined(__aarch64__) && defined(__ANDROID__)
+#include <arm_neon.h>
+#endif
 #include "context.h"
 #include "../android/vmvga/bc.h"
 
@@ -76,18 +79,37 @@ static int bytes(U f) {
     return f==50 || f==28 ? 1 : ((f>=23 && f<=26) || f==80 || f==81 || f==51 ? 2 : 4);
 }
 static bool valid(U w,U h) { return w && h && w<=8192 && h<=8192 && uint64_t(w)*h<=16777216; }
+static void swapRedBlue(Byte *dst,const Byte *src,U count,bool opaque) {
+#if defined(__aarch64__) && defined(__ANDROID__)
+    for(;count>=16;count-=16,src+=64,dst+=64) {
+        uint8x16x4_t p=vld4q_u8(src);
+        std::swap(p.val[0],p.val[2]);
+        if(opaque)p.val[3]=vdupq_n_u8(255);
+        vst4q_u8(dst,p);
+    }
+#endif
+    for(;count;--count,src+=4,dst+=4) {
+        U v; memcpy(&v,src,4);
+        v=(v&0xff00ff00u)|((v&255)<<16)|((v>>16)&255)|(opaque?0xff000000u:0);
+        memcpy(dst,&v,4);
+    }
+}
 struct Image : Object {
     GL gl;
     U w,h,fmt;
     GLuint id=0,colorFbo=0;
+    GLuint pack=0;
+    Ref<Image> pendingSource;
+    bool packFailed=false;
     std::vector<Byte> cpu;
     bool dirty=false,locked=false,readOnly=false,rendered=false;
     Image(GL g,U width,U height,U format):Object(surface,this),gl(g),w(width),h(height),fmt(format) {}
     bool stale=false;
     void written() { rendered=true; stale=true; }
     ~Image() {
-        if(!id) return;
+        if(!id && !pack) return;
         Current c(*gl); if(!c.ok) return;
+        if(pack) glDeleteBuffers(1,&pack);
         if(colorFbo) glDeleteFramebuffers(1,&colorFbo);
         glDeleteTextures(1,&id);
     }
@@ -96,15 +118,32 @@ struct Image : Object {
     // CPU storage uses D3D byte order. Row zero maps to GL's bottom row for
     // both texture sampling and scanout. Only vertex projection flips Y.
     void convert(std::vector<Byte> &rgba,bool upload) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+        if(fmt==26 && upload) {
+            // A4R4G4B4 to RGBA8. Replicate each nibble, including alpha.
+            U i=0;
+            for(;i+8<=w*h;i+=8) {
+                auto p=vld2_u8(cpu.data()+2*i);
+                uint8x8x4_t out;
+                out.val[0]=vand_u8(p.val[1],vdup_n_u8(15));
+                out.val[1]=vshr_n_u8(p.val[0],4);
+                out.val[2]=vand_u8(p.val[0],vdup_n_u8(15));
+                out.val[3]=vshr_n_u8(p.val[1],4);
+                for(auto &channel:out.val)channel=vorr_u8(channel,vshl_n_u8(channel,4));
+                vst4_u8(rgba.data()+4*i,out);
+            }
+            for(;i<w*h;i++) {
+                U a=cpu[2*i],b=cpu[2*i+1];
+                rgba[4*i]=(b&15)*17; rgba[4*i+1]=(a>>4)*17;
+                rgba[4*i+2]=(a&15)*17; rgba[4*i+3]=(b>>4)*17;
+            }
+            return;
+        }
+#endif
         if(fmt==21 || fmt==22) {
             const Byte *src=upload?cpu.data():rgba.data();
             Byte *dst=upload?rgba.data():cpu.data();
-            U alpha=fmt==22?0xff000000u:0;
-            for(U i=0;i<w*h;i++) {
-                U v; memcpy(&v,src+4*i,4);
-                v=(v&0xff00ff00u)|((v&255)<<16)|((v>>16)&255)|alpha;
-                memcpy(dst+4*i,&v,4);
-            }
+            swapRedBlue(dst,src,w*h,fmt==22);
             return;
         }
         for(U i=0;i<w*h;i++) {
@@ -162,6 +201,7 @@ struct Image : Object {
             std::vector<Byte> rgba;
 #ifdef _WIN32
             if(fmt==21) spec={GL_RGBA8,GL_BGRA,GL_UNSIGNED_BYTE,4};
+            if(fmt==26) spec={GL_RGBA8,GL_BGRA,GL_UNSIGNED_SHORT_4_4_4_4_REV,2};
 #endif
             if(!spec.bytes) {
                 rgba.resize(w*h*4);
@@ -191,19 +231,81 @@ struct Image : Object {
 #ifdef _WIN32
         if(fmt==21 || fmt==22) spec={GL_RGBA8,GL_BGRA,GL_UNSIGNED_BYTE,4};
 #endif
-        std::vector<Byte> rgba(spec.bytes?0:w*h*4);
+        const bool inPlace=!spec.bytes && (fmt==21 || fmt==22);
+        std::vector<Byte> rgba(spec.bytes || inPlace?0:w*h*4);
         glPixelStorei(GL_PACK_ALIGNMENT,1);
-        glReadPixels(0,0,w,h,spec.channels,spec.type,spec.bytes?cpu.data():rgba.data());
+        glReadPixels(0,0,w,h,spec.channels,spec.type,spec.bytes || inPlace?cpu.data():rgba.data());
         if (glGetError()!=GL_NO_ERROR) return false;
-        if(!spec.bytes) convert(rgba,false);
+        if(inPlace) swapRedBlue(cpu.data(),cpu.data(),w*h,fmt==22);
+        else if(!spec.bytes) convert(rgba,false);
         else if(fmt==22) for(U i=3;i<w*h*4;i+=4) cpu[i]=255;
         dirty=this!=&source;
         stale=false;
         return true;
     }
+#if defined(__ANDROID__) || defined(_WIN32)
+    // Only used on VMVGA's private staging slots. Their EVENT is issued after
+    // the pack command. No mapping or blocking GL wait occurs on submission.
+    bool queueScreen(Image &src) {
+        if(&src==this || gl!=src.gl || locked || packFailed || src.fmt!=fmt ||
+           (fmt!=21 && fmt!=22) || src.w!=w || src.h!=h || w*h>2097152) return false;
+        Current c(*gl); if(!c.ok) return false;
+        pendingSource=nullptr;
+        src.bindColor(GL_READ_FRAMEBUFFER);
+        if(!pack) {
+            glGenBuffers(1,&pack);
+            if(!pack) { glGetError(); packFailed=true; return false; }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
+            glBufferData(GL_PIXEL_PACK_BUFFER,w*h*4,nullptr,GL_STREAM_READ);
+        } else glBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
+        glPixelStorei(GL_PACK_ALIGNMENT,1);
+        bool ok=glGetError()==GL_NO_ERROR;
+        if(ok) {
+#ifdef _WIN32
+            glReadPixels(0,0,w,h,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
+#else
+            glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+#endif
+            ok=glGetError()==GL_NO_ERROR;
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+        if(!ok) { packFailed=true; return false; }
+        pendingSource=&src;
+        return true;
+    }
+    bool finishScreen() {
+        Current c(*gl); if(!c.ok) return false;
+        cpu.resize(w*h*4);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
+        const Byte *p=static_cast<const Byte*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER,0,w*h*4,GL_MAP_READ_BIT));
+        bool ok=false;
+        if(p) {
+#ifdef _WIN32
+            if(fmt==21) memcpy(cpu.data(),p,w*h*4);
+            else for(U i=0;i<w*h;i++) {
+                U v; memcpy(&v,p+4*i,4); v|=0xff000000u; memcpy(cpu.data()+4*i,&v,4);
+            }
+#else
+            swapRedBlue(cpu.data(),p,w*h,fmt==22);
+#endif
+            ok=glUnmapBuffer(GL_PIXEL_PACK_BUFFER)==GL_TRUE;
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+        if(glGetError()!=GL_NO_ERROR || !ok) {
+            packFailed=true;
+            if(!read(*pendingSource.p)) return false;
+        }
+        pendingSource=nullptr;
+        dirty=true; stale=false;
+        return true;
+    }
+#endif
     int lock(Lock *out,const Rect *rect,U flags) {
         Rect r=rect?*rect:bounds();
         if(locked || !contains(r)) return bad;
+#if defined(__ANDROID__) || defined(_WIN32)
+        if(pendingSource.p && !finishScreen()) return bad;
+#endif
         // A native depth surface has no staging texture. VMVGA replaces the
         // entire shadow, never expose stale depth bytes for readback.
         if(depth(fmt) && (rect || (flags&0x10))) return bad;
@@ -225,6 +327,12 @@ struct Image : Object {
 struct Texture : Object {
     GLenum target=GL_TEXTURE_2D;
     GLuint combined=0;
+    // Sampler parameters belong to the GL texture, even when several
+    // stages or guest contexts take turns sampling the same object.
+    GLint minFilter=0,magFilter=0,wrapS=0,wrapT=0;
+    void parameter(GLenum name,GLint value,GLint &cached) {
+        if(cached!=value) { glTexParameteri(target,name,value); cached=value; }
+    }
     U slices=1;
     std::vector<Image*> levels;
     Texture(GL gl,U w,U h,U fmt,U n,GLenum kind=GL_TEXTURE_2D,U layers=1):
@@ -298,14 +406,18 @@ struct Buffer : Object {
     GL gl;
     std::vector<Byte> data;
     GLuint id=0;
-    bool dirty=true;
+    U begin=0,end=0;
     U fmt;
-    Buffer(GL g,U n,U f):Object(buffer,this),gl(g),data(n),fmt(f) {}
+    Buffer(GL g,U n,U f):Object(buffer,this),gl(g),data(n),end(n),fmt(f) {}
     ~Buffer() { if(id) { Current c(*gl); if(c.ok) glDeleteBuffers(1,&id); } }
     void bind(GLenum target) {
         if(!id) glGenBuffers(1,&id);
         glBindBuffer(target,id);
-        if(dirty) { glBufferData(target,data.size(),data.data(),GL_DYNAMIC_DRAW); dirty=false; }
+        if(end>begin) {
+            if(!begin && end==data.size()) glBufferData(target,data.size(),data.data(),GL_DYNAMIC_DRAW);
+            else glBufferSubData(target,begin,end-begin,data.data()+begin);
+            begin=data.size(); end=0;
+        }
     }
 };
 struct Shader : Object {
@@ -314,9 +426,19 @@ struct Shader : Object {
     Shader(GL g,MOJOSHADER_glShader *s):Object(plain,this),gl(g),code(s) {}
     ~Shader() { Current c(*gl); if(c.ok) MOJOSHADER_glDeleteShader(code); }
 };
-struct Layout : Object { std::vector<Element> elements; Layout():Object(plain,this){} };
-struct Stream { Ref<Buffer> buf; U offset=0,stride=0; };
+struct Layout : Object {
+    std::vector<Element> elements;
+    bool transformed=false;
+    Layout():Object(plain,this){}
+};
+struct Stream {
+    Ref<Buffer> buf;
+    U offset=0,stride=0,frequency=1;
+    U divisor() const {return (frequency&0x80000000u)?frequency&0x3fffffffu:0;}
+};
+#include "fixed.h"
 struct State {
+    FixedState fixed;
     Ref<Shader> vs,ps;
     Ref<Layout> layout;
     Ref<Buffer> indices;
@@ -337,6 +459,10 @@ struct Device : Object {
     Ref<Image> rt,z;
     Ref<Image> attachedColor,attachedDepth;
     GLuint drawFbo=0;
+    bool complete=false;
+    FixedProgram fixed;
+    Ref<Shader> passThrough[16];
+    MOJOSHADER_glShader *fixedVertex();
     U usedUnits=0;
     U draws=0;
     Device(GL g):Object(device,this),gl(g) {}
@@ -345,6 +471,7 @@ struct Device : Object {
         if(i) {state.view={0,0,i->w,i->h,0,1}; state.clip=i->bounds();}
     }
     ~Device() {
+        if(fixed.id) { Current c(*gl); if(c.ok) fixed.destroy(); }
         if(drawFbo) { Current c(*gl); if(c.ok) glDeleteFramebuffers(1,&drawFbo); }
     }
     void bindTarget() {
@@ -352,10 +479,12 @@ struct Device : Object {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,drawFbo);
         GLuint color=rt->gpu(),depthId=z?z->gpu():0;
         if(attachedColor.p!=rt.p) {
+            complete=false;
             glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
             attachedColor=rt;
         }
         if(attachedDepth.p!=z.p) {
+            complete=false;
             glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,depthId,0);
             attachedDepth=z;
         }
@@ -395,44 +524,115 @@ static int vertices(U type,U n) {
     case 4:return n*3; case 5:case 6:return n+2; default:return 0;
     }
 }
+// D3D9 permits a programmable pixel shader with pre-transformed or unlit
+// fixed vertices. Feed its *actual* shader through MojoShader, including its
+// texture operations, constants and varyings. Only synthesize the VS stage.
+MOJOSHADER_glShader *Device::fixedVertex() {
+    bool screen=false,color=false,packed=false,tex=false,pos=false;
+    for(const auto &e:state.layout->elements) if(!e.index){
+        if(e.usage==0 || e.usage==9){pos=true;screen=e.usage==9;}
+        if(e.usage==10){color=true;packed=e.type==4;}
+        if(e.usage==5)tex=true;
+    }
+    if(!pos)return nullptr;
+    auto &cached=passThrough[screen | (color<<1) | (packed<<2) | (tex<<3)];
+    if(!cached){
+        std::vector<U> code{0xfffe0200,0x0200001f,0x80000000,0x900f0000};
+        auto emit=[&](std::initializer_list<U> tokens){code.insert(code.end(),tokens);};
+        if(color)emit({0x0200001f,0x8000000a,0x900f0001});
+        if(tex)emit({0x0200001f,0x80000005,0x900f0002});
+        if(screen){
+            // XYZRHW -> clip position. The common translator handles y flip,
+            // D3D depth range and the half-pixel offset exactly once.
+            emit({0x04000004,0x800f0000,0x90e40000,0xa0e40000,0xa0e40001,
+                  0x02000006,0x80010001,0x90ff0000,
+                  0x03000005,0xc00f0000,0x80e40000,0x80000001});
+        }else{
+            for(U i=0;i<4;i++)emit({0x03000009,0xc0000000u|(0x10000u<<i),0x90e40000,0xa0e40000u+i});
+        }
+        emit({0x02000001,0xd00f0000,!color?0xa0e40004u:packed?0x90c60001u:0x90e40001u});
+        if(tex)emit({0x02000001,0xe00f0000,0x90e40002});
+        emit({0xffff});
+        auto shader=MOJOSHADER_glCompileShader(reinterpret_cast<const Byte*>(code.data()),U(code.size()*4),nullptr,0,nullptr,0);
+        if(!shader){fprintf(stderr,"SanakaGL mixed vertex: %s\n",MOJOSHADER_glGetError());return nullptr;}
+        cached.p=new Shader(gl,shader);
+    }
+    float c[20]{};
+    if(screen){
+        auto v=state.view;
+        c[0]=2.f/v.w;c[1]=-2.f/v.h;c[2]=1;
+        c[4]=-1.f-v.x*c[0];c[5]=1.f-v.y*c[1];c[7]=1;
+    }else{
+        const auto& m=state.fixed.matrix;
+        float a[16]{};
+        for(int i=0;i<4;i++)for(int j=0;j<4;j++)for(int k=0;k<4;k++)a[4*i+j]+=m[0][4*i+k]*m[1][4*k+j];
+        for(int i=0;i<4;i++)for(int j=0;j<4;j++)for(int k=0;k<4;k++)c[4*j+i]+=a[4*i+k]*m[2][4*k+j];
+    }
+    memcpy(c+16,state.fixed.diffuse,16);
+    MOJOSHADER_glSetVertexShaderUniformF(0,c,5);
+    return cached->code;
+}
 int Device::draw(U type,int base,U first,U count,bool indexed) {
     static const GLenum modes[]={0,GL_POINTS,GL_LINES,GL_LINE_STRIP,GL_TRIANGLES,GL_TRIANGLE_STRIP,GL_TRIANGLE_FAN};
     int n=vertices(type,count);
     auto &s=state;
-    if(!n || !rt || !s.vs || !s.ps || !s.layout || (indexed && !s.indices)) {
+    // D3DDECLUSAGE_POSITIONT bypasses vertex processing even when a shader
+    // remains bound. Keep it bound for the next untransformed declaration.
+    const bool useVS=s.vs && s.layout && !s.layout->transformed;
+    if(!n || !rt || (useVS && !s.ps) || !s.layout || (indexed && !s.indices)) {
         static int missing=0;
         if(missing++<6) fprintf(stderr,"SanakaGL: unsupported draw %u, target=%d vs=%d ps=%d layout=%d\n",type,!!rt,!!s.vs,!!s.ps,!!s.layout);
         return bad;
     }
     Current c(*gl); if(!c.ok) return bad;
-    MOJOSHADER_glBindShaders(s.vs->code,s.ps->code);
+    auto v=s.view;
+    if(!v.w || !v.h) return bad;
+    FixedBinding restore;
+    const U instances=(s.streams[0].frequency&0x40000000u)?s.streams[0].frequency&0x3fffffffu:1;
+    if(!indexed && instances>1)return bad;
+    if(!s.ps) {
+        if(!fixed.bind(s,base,restore)) return unsupported;
+    } else {
+    struct SaveConstants {
+        bool active;
+        float values[20];
+        explicit SaveConstants(bool save):active(save){if(active)MOJOSHADER_glGetVertexShaderUniformF(0,values,5);}
+        ~SaveConstants(){if(active)MOJOSHADER_glSetVertexShaderUniformF(0,values,5);}
+    } saved(!useVS);
+    auto vertex=useVS?s.vs->code:fixedVertex();
+    if(!vertex)return unsupported;
+    MOJOSHADER_glBindShaders(vertex,s.ps->code);
     MOJOSHADER_glShader *vs,*ps;
     MOJOSHADER_glGetBoundShaders(&vs,&ps);
-    if(vs!=s.vs->code || ps!=s.ps->code) {
+    if(vs!=vertex || ps!=s.ps->code) {
         static int errors=0;
         if(errors++<6) fprintf(stderr,"SanakaGL: link %s\n",MOJOSHADER_glGetError());
         return bad;
     }
     for(const auto &e:s.layout->elements) {
-        if(MOJOSHADER_glGetVertexAttribLocation(MOJOSHADER_usage(e.usage),e.index)<0) continue;
+        auto usage=MOJOSHADER_usage(!useVS && e.usage==9?0:e.usage);
+        GLint loc=MOJOSHADER_glGetVertexAttribLocation(usage,e.index);
+        if(loc<0) continue;
         Stream &stream=s.streams[e.stream];
-        int64_t offset=int64_t(stream.offset)+e.offset+int64_t(stream.stride)*base;
+        int64_t offset=int64_t(stream.offset)+e.offset+int64_t(stream.stride)*(stream.divisor()?0:base);
         if(!stream.buf || offset<0 || uint64_t(offset)>=stream.buf->data.size()) return bad;
+        if(stream.divisor() && !restore.instance(loc,stream.divisor()))return bad;
         stream.buf->bind(GL_ARRAY_BUFFER);
         U k=e.type;
         auto kind=k<=3?MOJOSHADER_ATTRIBUTE_FLOAT:k==4 || k==5 || k==8?MOJOSHADER_ATTRIBUTE_UBYTE:
             k==11 || k==12?MOJOSHADER_ATTRIBUTE_USHORT:k>=15?MOJOSHADER_ATTRIBUTE_HALF_FLOAT:MOJOSHADER_ATTRIBUTE_SHORT;
         int size=k<=3?k+1:k==6 || k==9 || k==11 || k==15?2:4;
-        MOJOSHADER_glSetVertexAttribute(MOJOSHADER_usage(e.usage),e.index,size,kind,
+        MOJOSHADER_glSetVertexAttribute(usage,e.index,size,kind,
             k==4 || (k>=8 && k<=12),stream.stride,(void*)(uintptr_t)offset);
     }
     MOJOSHADER_glProgramReady();
-    auto v=s.view;
     MOJOSHADER_glProgramViewportInfo(v.w,v.h,rt->w,rt->h,1);
-    GLint program=0;
-    glGetIntegerv(GL_CURRENT_PROGRAM,&program);
-    if(v.w && v.h) glUniform2f(glGetUniformLocation(program,"sanakaPixel"),1.f/v.w,1.f/v.h);
+    }
     bindTarget();
+    if(!complete) {
+        if(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) return bad;
+        complete=true;
+    }
     glViewport(v.x,v.y,v.w,v.h);
     const auto *rs=s.rs;
     toggle(GL_SCISSOR_TEST,rs[174]); if(rs[174]) scissor(s.clip);
@@ -458,12 +658,12 @@ int Device::draw(U type,int base,U first,U count,bool indexed) {
         }
         usedUnits|=1u<<i;
         auto *p=s.sampler[i];
-        auto target=s.textures[i]->target;
-        glBindTexture(target,s.textures[i]->sample());
-        glTexParameteri(target,GL_TEXTURE_MIN_FILTER,p[6]==1?GL_NEAREST:GL_LINEAR);
-        glTexParameteri(target,GL_TEXTURE_MAG_FILTER,p[5]==1?GL_NEAREST:GL_LINEAR);
-        glTexParameteri(target,GL_TEXTURE_WRAP_S,wrap(p[1]));
-        glTexParameteri(target,GL_TEXTURE_WRAP_T,wrap(p[2]));
+        auto *t=s.textures[i].p;
+        glBindTexture(t->target,t->sample());
+        t->parameter(GL_TEXTURE_MIN_FILTER,p[6]==1?GL_NEAREST:GL_LINEAR,t->minFilter);
+        t->parameter(GL_TEXTURE_MAG_FILTER,p[5]==1?GL_NEAREST:GL_LINEAR,t->magFilter);
+        t->parameter(GL_TEXTURE_WRAP_S,wrap(p[1]),t->wrapS);
+        t->parameter(GL_TEXTURE_WRAP_T,wrap(p[2]),t->wrapT);
     }
     glActiveTexture(GL_TEXTURE0);
     if(indexed) {
@@ -471,7 +671,10 @@ int Device::draw(U type,int base,U first,U count,bool indexed) {
         U stride=ib->fmt==102?4:2;
         if((uint64_t(first)+n)*stride>ib->data.size()) return bad;
         ib->bind(GL_ELEMENT_ARRAY_BUFFER);
-        glDrawElements(modes[type],n,stride==4?GL_UNSIGNED_INT:GL_UNSIGNED_SHORT,(void*)(uintptr_t(first)*stride));
+        auto kind=stride==4?GL_UNSIGNED_INT:GL_UNSIGNED_SHORT;
+        auto start=(void*)(uintptr_t(first)*stride);
+        if(instances>1)glDrawElementsInstanced(modes[type],n,kind,start,instances);
+        else glDrawElements(modes[type],n,kind,start);
     } else glDrawArrays(modes[type],first,n);
     auto error=glGetError();
     if(error) {
@@ -576,7 +779,11 @@ static void resources() {
         for(U i=0;i<src->levels.size();i++) if(blit(src->levels[i],nullptr,dst->levels[i],nullptr,0)) return bad;
         return 0;
     });
-    device.set(32,[](Device*,Image *src,Image *dst){return src && dst && dst->read(*src)?0:bad;});
+    device.set(32,[](Device*,Image *src,Image *dst){
+        if(!src || !dst)return bad;
+        dst->pendingSource=nullptr;
+        return dst->read(*src)?0:bad;
+    });
     device.set(34,[](Device*,Image *src,Rect *a,Image *dst,Rect *b,U filter){return blit(src,a,dst,b,filter);});
     device.set(36,[](Device *d,U w,U h,U fmt,U,Image **out,void*){return createTarget(d,w,h,fmt,0,0,0,out,nullptr);});
     device.set(37,[](Device *d,U i,Image *img){if(i) return img?bad:0; d->target(img); return 0;});
@@ -593,11 +800,15 @@ static void resources() {
     texture.set(20,[](Texture *t,U i){return i<t->levels.size()?t->levels[i]->unlock():bad;});
     surface.set(13,[](Image *i,Lock *l,Rect *r,U flags){return i->lock(l,r,flags);});
     surface.set(14,[](Image *i){return i->unlock();});
-    buffer.set(11,[](Buffer *b,U off,U size,void **out,U){
+    buffer.set(11,[](Buffer *b,U off,U size,void **out,U flags){
         if(off>=b->data.size() || size>b->data.size()-off) return bad;
+        if(!(flags&0x10)) { // D3DLOCK_READONLY never invalidates the GPU copy.
+            b->begin=std::min(b->begin,off);
+            b->end=std::max(b->end,size?off+size:U(b->data.size()));
+        }
         *out=b->data.data()+off; return 0;
     });
-    buffer.set(12,[](Buffer *b){b->dirty=true;return 0;});
+    buffer.set(12,[](Buffer *){return 0;});
     device.set(118,[](Device *d,U type,Event **out){
         if(type!=8) return unsupported;
         if(out) *out=new Event(d->gl);
@@ -626,19 +837,18 @@ template<auto Set,typename T> int constants(Device *d,U start,const T *values,U 
 static void pipeline() {
     device.set(41,[](Device*){return 0;}); device.set(42,[](Device*){return 0;});
     device.set(43,clear);
-    // Fixed-function state is irrelevant for the programmable DWM pipeline.
-    device.set(44,[](Device*,U,void*){return 0;});
+    device.set(44,[](Device* d,U type,const float *m){return d->state.fixed.transform(type,m);});
     device.set(47,[](Device *d,View *v){d->state.view=*v;return 0;});
     device.set(48,[](Device *d,View *v){*v=d->state.view;return 0;});
-    device.set(49,[](Device*,void*){return 0;});
-    device.set(51,[](Device*,U,void*){return 0;});
-    device.set(53,[](Device*,U,int){return 0;});
+    device.set(49,[](Device* d,const float* m){if(!m)return bad;memcpy(d->state.fixed.diffuse,m,16);return 0;});
+    device.set(51,[](Device* d,U i,const FixedLight* l){if(!l || i>=8)return bad;d->state.fixed.light[i]=*l;return 0;});
+    device.set(53,[](Device* d,U i,int on){if(i>=8)return bad;d->state.fixed.enabled[i]=on;return 0;});
     device.set(55,[](Device*,U,void*){return 0;});
     device.set(57,[](Device *d,U i,U v){if(i>=256) return bad;d->state.rs[i]=v;return 0;});
     device.set(59,[](Device *d,U,Block **out){*out=new Block(d);return 0;});
     block.set(5,[](Block *b){b->devicePtr->state=b->saved;return 0;});
     device.set(65,[](Device *d,U i,Texture *t){if(i>=16) return t?bad:0;d->state.textures[i]=t;return 0;});
-    device.set(67,[](Device*,U,U,U){return 0;});
+    device.set(67,[](Device* d,U i,U k,U v){if(i>=8 || k>=33)return bad;d->state.fixed.stage[i][k]=v;return 0;});
     device.set(69,[](Device *d,U i,U k,U v){if(i<16 && k<16) d->state.sampler[i][k]=v;return 0;});
     device.set(75,[](Device *d,Rect *r){d->state.clip=*r;return 0;});
     device.set(76,[](Device *d,Rect *r){*r=d->state.clip;return 0;});
@@ -650,6 +860,7 @@ static void pipeline() {
             if(e[i].stream==255) {*out=l.release();return 0;}
             if(e[i].stream>=16 || e[i].usage>=MOJOSHADER_USAGE_TOTAL || e[i].index>=16 || e[i].type>16) break;
             l->elements.push_back(e[i]);
+            if(e[i].usage==9 && !e[i].index) l->transformed=true;
         }
         return bad;
     });
@@ -667,7 +878,12 @@ static void pipeline() {
         if(i>=16) return bad;
         auto &s=d->state.streams[i];s.buf=b;s.offset=off;s.stride=stride;return 0;
     });
-    device.set(102,[](Device*,U,U freq){return freq==1?0:unsupported;});
+    device.set(102,[](Device* d,U i,U freq){
+        U flags=freq>>30,n=freq&0x3fffffffu;
+        if(i>=16 || !n || n>0x100000 || (freq!=1 && flags!=(i?2u:1u)))return bad;
+        d->state.streams[i].frequency=freq;
+        return 0;
+    });
     device.set(104,[](Device *d,Buffer *b){d->state.indices=b;return 0;});
 }
 static bool setup() {
@@ -694,6 +910,47 @@ static bool setup() {
     resources(); pipeline(); return true;
 }
 } // namespace
+
+#if defined(__ANDROID__) || defined(_WIN32)
+// Full level updates from a validated QEMU shadow. Keep an owned copy so
+// a later CPU lock observes the new bytes even before the first draw.
+extern "C" EXPORT int SanakaGLUpload(void *dst,const void *src,U pitch,U rows) {
+    auto *image=static_cast<Image*>(dst);
+    if(!image || !src || image->locked || image->pendingSource.p ||
+       (image->fmt!=21 && image->fmt!=22 && image->fmt!=26) ||
+       pitch!=image->w*bytes(image->fmt) || rows!=image->h) return 0;
+    auto *data=static_cast<const Byte*>(src);
+    image->cpu.assign(data,data+size_t(pitch)*rows);
+    image->dirty=true; image->stale=false;
+    return 1;
+}
+
+// Synchronous guest reads have to observe this exact frame. Write straight
+// into the validated QEMU shadow without allocating a second CPU image.
+extern "C" EXPORT int SanakaGLReadShadow(void *src,void *dst,U pitch,U rows) {
+    auto *image=static_cast<Image*>(src);
+    if(!image || !dst || image->locked || image->pendingSource.p ||
+       (image->fmt!=21 && image->fmt!=22) || pitch!=image->w*4 || rows!=image->h) return 0;
+    Current current(*image->gl); if(!current.ok) return 0;
+    image->bindColor(GL_READ_FRAMEBUFFER);
+    glPixelStorei(GL_PACK_ALIGNMENT,1);
+    auto *pixels=static_cast<Byte*>(dst);
+#ifdef _WIN32
+    glReadPixels(0,0,image->w,rows,GL_BGRA,GL_UNSIGNED_BYTE,dst);
+    if(glGetError()!=GL_NO_ERROR) return 0;
+    if(image->fmt==22) for(U i=3;i<pitch*rows;i+=4) pixels[i]=255;
+#else
+    glReadPixels(0,0,image->w,rows,GL_RGBA,GL_UNSIGNED_BYTE,dst);
+    if(glGetError()!=GL_NO_ERROR) return 0;
+    swapRedBlue(pixels,pixels,image->w*rows,image->fmt==22);
+#endif
+    return 1;
+}
+
+extern "C" EXPORT int SanakaGLQueueScreen(void *src,void *dst) {
+    return src && dst && static_cast<Image*>(dst)->queueScreen(*static_cast<Image*>(src));
+}
+#endif
 
 // VMVGA serializes a FIFO pass, but the next pass may run on another
 // vCPU. Acquire lazily so empty passes never touch the graphics driver.

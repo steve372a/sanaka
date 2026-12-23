@@ -23,7 +23,50 @@ text = profile.read_text('utf8').replace('uniform float vpFlip;',
     'uniform float vpFlip; uniform vec2 sanakaPixel;').replace(
     'gl_Position.y = gl_Position.y * vpFlip;',
     'gl_Position.y = gl_Position.y * vpFlip; gl_Position.xy += sanakaPixel * gl_Position.w;')
-profile.write_text('// Modified by Sanaka for D3D9 pixel centers.\n' + text, encoding='utf8')
+# oFog is a scalar raster output on shader models 1 and 2. GLES has no
+# gl_FogFragCoord. Use the scalar varying path even on ES in that case.
+fog = 'if (support_glsles(ctx))\n                        break; // GLSL ES does not have gl_FogFragCoord'
+if text.count(fog) != 1:
+    raise RuntimeError('Unexpected MojoShader fog mapping')
+text = text.replace(fog, fog.replace('support_glsles(ctx)', 'support_glsles(ctx) && shader_version_atleast(ctx, 3, 0)'))
+# Old shader pairs can sample COLOR0 even if the VS only writes position
+# and texture coordinates. Supply neutral diffuse for that legacy case.
+entry = 'void emit_GLSL_finalize(Context *ctx)\n{'
+if text.count(entry) != 1:
+    raise RuntimeError('Unexpected MojoShader finalize function')
+text = text.replace(entry, entry + '''
+    if (shader_is_vertex(ctx) && !shader_version_atleast(ctx, 3, 0) &&
+        !reglist_find(&ctx->attributes, REG_TYPE_ATTROUT, 0)) {
+        if (support_glsles(ctx)) {
+            push_output(ctx, &ctx->globals);
+            output_line(ctx, "%s highp vec4 io_10_0;", support_glsles3(ctx) ? "out" : "varying");
+            pop_output(ctx);
+        }
+        push_output(ctx, &ctx->mainline_intro);
+        output_line(ctx, "%s = vec4(1.0);", support_glsles(ctx) ? "io_10_0" : "gl_FrontColor");
+        pop_output(ctx);
+    }''')
+profile.write_text('// Modified by Sanaka for D3D9 pixel centers and fog.\n' + text, encoding='utf8')
+backend = mojo/'mojoshader_opengl.c'
+text = backend.read_text('utf8')
+# Program handles may be recycled after deletion. Keep locations and last
+# viewport on the linked object, with the same lifetime as the vpFlip state.
+for anchor, extra in [
+    ('GLint vs_flip_loc;', 'GLint pixel_loc; int pixel_w, pixel_h;'),
+    ('program->vs_flip_loc = glsl_uniform_loc(program, "vpFlip");',
+     '''program->pixel_loc = glsl_uniform_loc(program, "sanakaPixel");
+    program->pixel_w = program->pixel_h = 0;'''),
+    ('int vposFlip[2];', '''MOJOSHADER_glProgram *p = ctx->bound_program;
+    if (p->pixel_loc >= 0 && viewportW > 0 && viewportH > 0 &&
+        (p->pixel_w != viewportW || p->pixel_h != viewportH)) {
+        ctx->glUniform2f(p->pixel_loc, 1.0f / viewportW, 1.0f / viewportH);
+        p->pixel_w = viewportW;
+        p->pixel_h = viewportH;
+    }''')]:
+    if text.count(anchor) != 1:
+        raise RuntimeError('Unexpected MojoShader viewport code')
+    text = text.replace(anchor, anchor + '\n    ' + extra)
+backend.write_text('// Modified by Sanaka for D3D9 pixel centers.\n' + text, encoding='utf8')
 licenses = out/'licenses'
 licenses.mkdir(exist_ok=True)
 shutil.copyfile(mojo/'LICENSE.txt',licenses/'MojoShader.txt')

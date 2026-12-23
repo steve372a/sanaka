@@ -41,12 +41,20 @@ final class VmSnapshots implements Closeable {
         final Map<String,String> physical=new java.util.concurrent.ConcurrentHashMap<>();
         final String usbBus;
         String discIdentity;
+        int nextDisc=1;
+        String primaryLabel="";
+        final Map<String,Integer> extraDiscSets=new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String,String> extraDiscNames=new LinkedHashMap<>();
         final String key;
         final boolean temporary;
         Session(Engine engine, List<String> args) throws Exception {
             home=engine.home;
             usbBus=args.contains("usb-ehci,id=snehci")?"snehci.0":args.contains("qemu-xhci,id=snxhci")?"snxhci.0":null;
             documents=engine.documents;
+            for(String arg:args)if(arg.contains("id=cd0,") && arg.contains("file=")){
+                String name=new File(arg.substring(arg.indexOf("file=")+5)).getName();
+                primaryLabel=engine.prefs.getString(name,name);
+            }
             boolean sanaka=args.contains("-bios") || args.contains("-kernel");
             canReset=!args.contains("-no-reboot") && sanaka;
             address = new File(engine.screen.getParentFile(),"snapshot.sock");
@@ -239,46 +247,95 @@ final class VmSnapshots implements Closeable {
         }
         throw new IOException("请先在虚拟机内安全弹出设备");
     }
-    void changeDisc(File disc)throws Exception {
+    private JSONObject discInfo(String slot)throws Exception {
+        JSONArray blocks=(JSONArray)execute("query-block",null);
+        for(int i=0;i<blocks.length();i++){
+            JSONObject d=blocks.getJSONObject(i);
+            if(slot.equals(d.optString("device")) && d.optBoolean("removable"))return d;
+        }
+        return null;
+    }
+    private void addDrive()throws Exception {
+        String slot="sncd"+session.nextDisc++;
+        String reply=(String)execute("human-monitor-command",new JSONObject().put("command-line",
+            "drive_add 0 if=none,id="+slot+",media=cdrom,readonly=on"));
+        if(!"OK".equals(reply.trim()))throw new IOException("无法创建只读光驱");
+        boolean attached=false;
+        try{
+            JSONObject args=new JSONObject().put("driver","usb-storage").put("drive",slot)
+                .put("id","dev"+slot).put("serial",slot).put("removable",true);
+            // EHCI has six high-speed ports. The legacy bus can grow via USB hubs.
+            for(String bus:new String[]{session.usbBus==null?"xhci.0":session.usbBus,"usb-bus.0",null}){
+                try{execute("device_add",args.put("bus",bus));attached=true;break;}
+                catch(IOException failure){if(bus==null)throw failure;}
+            }
+            if(discInfo(slot)==null)throw new IOException("光驱未就绪");
+            session.extraDiscNames.put(slot,"");
+        }catch(Exception e){
+            if(attached)execute("device_del",new JSONObject().put("id","dev"+slot));
+            else execute("human-monitor-command",new JSONObject().put("command-line","drive_del "+slot));
+            throw e;
+        }
+    }
+    private void changeDisc(String slot,File disc,String label)throws Exception {
+        boolean primary="cd0".equals(slot);
+        if(!primary&&!session.extraDiscNames.containsKey(slot))throw new IOException("光驱不存在");
+        JSONObject before=discInfo(slot);
+        if(before==null)throw new IOException("光驱未就绪");
         int next=-1;
         String path=disc==null?null:disc.getAbsolutePath();
-        if(disc!=null&&session.documents.linked(disc)){
-            try(android.os.ParcelFileDescriptor fd=session.documents.open(session.documents.uri(disc.getName()),false)){
+        android.net.Uri uri=disc==null?null:session.documents.uri(disc.getName());
+        if(uri!=null){
+            try(android.os.ParcelFileDescriptor fd=session.documents.open(uri,false)){
                 socket.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});
                 try{next=((JSONObject)execute("add-fd",new JSONObject())).getInt("fdset-id");}
                 finally{socket.setFileDescriptorsForSend(null);}
             }
             path="/dev/fdset/"+next;
         }
-        int remove=next;
+        int release=next;
         try{
-            replaceDisc(path);
-            remove=session.discSet;session.discSet=next;
-            session.discIdentity=next<0?null:session.documents.uri(disc.getName()).toString();
+            JSONObject args=new JSONObject().put("device",slot).put("force",true);
+            if(path==null){if(before.has("inserted"))execute("eject",args);}
+            else execute("blockdev-change-medium",args.put("filename",path).put("format","raw").put("read-only-mode","read-only"));
+            if(primary){
+                release=session.discSet;session.discSet=next;session.primaryLabel=label;
+                session.discIdentity=uri==null?null:uri.toString();
+            }else{
+                release=session.extraDiscSets.getOrDefault(slot,-1);
+                session.extraDiscSets.put(slot,next);session.extraDiscNames.put(slot,label);
+            }
+            JSONObject after=discInfo(slot);
+            if(after==null||after.has("inserted")!=(path!=null) || (path!=null &&
+                !new File(path).getName().equals(new File(after.getJSONObject("inserted").optString("file")).getName())))
+                throw new IOException("未确认光驱状态");
         }finally{
-            if(remove>=0)execute("remove-fd",new JSONObject().put("fdset-id",remove));
+            if(release>=0)execute("remove-fd",new JSONObject().put("fdset-id",release));
         }
     }
-    private void replaceDisc(String file)throws Exception {
+    String optical(String op,String slot,File file,String label)throws Exception {
         socket.setSoTimeout(12000);
-        JSONArray devices=(JSONArray)execute("query-block",null);
-        for(int i=0;i<devices.length();i++){
-            JSONObject drive=devices.getJSONObject(i);
-            if(!"cd0".equals(drive.optString("device"))||!drive.optBoolean("removable"))continue;
-            JSONObject args=new JSONObject().put("device","cd0").put("force",true);
-            if(file==null){
-                if(drive.has("inserted"))execute("eject",args);
-            }else execute("blockdev-change-medium",args.put("filename",file).put("format","raw").put("read-only-mode","read-only"));
-            JSONArray after=(JSONArray)execute("query-block",null);
-            for(int j=0;j<after.length();j++){
-                JSONObject item=after.getJSONObject(j);
-                if(!"cd0".equals(item.optString("device")))continue;
-                JSONObject inserted=item.optJSONObject("inserted");
-                if(file==null?inserted==null:inserted!=null&&new File(file).getName().equals(new File(inserted.optString("file")).getName()))return;
-            }
-            break;
+        switch(op){
+            case "list":break;
+            case "add":addDrive();break;
+            case "mount":if(file==null)throw new IOException();changeDisc(slot,file,label);break;
+            case "eject":changeDisc(slot,null,"");break;
+            case "remove":
+                if(!session.extraDiscNames.containsKey(slot))throw new IOException("光驱不存在");
+                changeDisc(slot,null,"");
+                execute("device_del",new JSONObject().put("id","dev"+slot));
+                for(int i=0;i<40 && discInfo(slot)!=null;i++)Thread.sleep(50);
+                if(discInfo(slot)!=null)throw new IOException("光驱仍被占用");
+                session.extraDiscNames.remove(slot);session.extraDiscSets.remove(slot);break;
+            default:throw new IOException();
         }
-        throw new IOException("未确认光驱状态");
+        JSONArray drives=new JSONArray(),blocks=(JSONArray)execute("query-block",null);
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.getJSONObject(i);String key=block.optString("device");
+            String name="cd0".equals(key)?session.primaryLabel:session.extraDiscNames.get(key);
+            if(name!=null)drives.put(new JSONObject().put("slot",key).put("name",block.has("inserted")?name:""));
+        }
+        return drives.toString();
     }
     private boolean running()throws Exception {
         return ((JSONObject)execute("query-status",null)).getBoolean("running");

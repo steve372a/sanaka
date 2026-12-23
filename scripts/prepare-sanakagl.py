@@ -26,11 +26,33 @@ edits = [
      'LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 : LOAD_LIBRARY_SEARCH_SYSTEM32)'),
     ('vmsvga3d_dxvk_open_library(VMSVGA3D_DXVK_D3D9_SONAME, errp)',
      f'vmsvga3d_dxvk_open_library({select} ? "sanakagl.dll" : VMSVGA3D_DXVK_D3D9_SONAME, errp)'),
-    ('if (vmsvga3d_dxvk_create_d3d11(dxvk, &d3d11_err))',
-     f'if (!({select}) && vmsvga3d_dxvk_create_d3d11(dxvk, &d3d11_err))')
 ] if windows else [
     ('dlopen(VMSVGA3D_DXVK_D3D9_SONAME,', f'dlopen({select} ? "libsanakagl.so" : VMSVGA3D_DXVK_D3D9_SONAME,')
 ]
+# Legacy draw commands still use the selected D3D9 backend. DX commands have
+# a separate device (system D3D11 on Windows, DXVK Native on Android).
+signature11 = '''VMSVGA3DDxvk *vmsvga3d_dxvk_create(uint32_t width, uint32_t height,
+                                    bool debug, Error **errp)'''
+for name in ('include/vmware_vga_dxvk.h', 'vmware_vga_dxvk.c'):
+    patch(name, [(signature11, signature11.replace('bool debug', 'bool try_dx, bool debug'))])
+old_guard = f'if (!({select}) && vmsvga3d_dxvk_create_d3d11(dxvk, &d3d11_err))'
+patch('vmware_vga_dxvk.c', [
+    (old_guard, 'if (vmsvga3d_dxvk_create_d3d11(dxvk, &d3d11_err))'),
+    ('    {\n        Error *d3d11_err = NULL;', '    if (try_dx) {\n        Error *d3d11_err = NULL;'),
+    ('            dxvk->d3d11_ready = true;', '''            dxvk->d3d11_ready = true;
+            fprintf(stderr, "Sanaka: D3D11 feature level 11_0 ready.\\n");
+        } else if (d3d11_err) {
+            fprintf(stderr, "Sanaka: D3D11 unavailable, retaining D3D9 (%s).\\n",
+                    error_get_pretty(d3d11_err));''')])
+patch('vmware_vga_3d.c', [
+    ('s->active_height : 0, s->debug, &local_err);',
+     's->active_height : 0, s->vgpu_generation != VMSVGA_VGPU_9, s->debug, &local_err);'),
+    ('s->active_height : 0, true,\n                &diagnostic_err);',
+     's->active_height : 0, false, true,\n                &diagnostic_err);'),
+    ('s->svga3d_dx_capable = vmsvga3d_dxvk_d3d11_ready(s->dxvk);', '''s->svga3d_dx_capable = vmsvga3d_dxvk_d3d11_ready(s->dxvk);
+        if (!s->svga3d_dx_capable && (!s->vgpu || !strcmp(s->vgpu, "auto"))) {
+            s->vgpu_generation = VMSVGA_VGPU_9;
+        }''')])
 signature = 'vmsvga3d_dxvk_shader_create(VMSVGA3DDxvk *dxvk, uint32_t stage,\n                                  const uint32_t *bytecode'
 bounded = (signature + ')', signature + ', uint32_t size)')
 call = 'result = create_shader(dxvk->d3d9_device, bytecode, &shader);'

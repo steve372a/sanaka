@@ -5,10 +5,52 @@ import { ConsoleTransfers } from './ConsoleTransfers';
 vi.mock('@novnc/novnc', () => ({ default: class {} }));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   delete window.sanakaLink;
 });
 
-it('shows the prohibited drop effect silently, accepts verified targets and displays real byte progress', async () => {
+it('hands the pointer to the OS, then cancels a pending export on physical release or Escape', async () => {
+  const events = vi.spyOn(window, 'addEventListener');
+  const call = vi.fn(async (q: Record<string,unknown>) => {
+    if (q.action === 'filesStatus') return {connected:true,clipboard:false};
+    if (q.action === 'filesDrag') return new Promise(() => {});
+    return true;
+  });
+  window.sanakaLink = {windows:false,caption:vi.fn(),onMaximized:vi.fn(),call,
+    subscribe:()=>()=>{},files:()=>()=>{},paths:()=>[]};
+  const {container,unmount} = render(<div className="console-viewport">
+    <canvas /><div id="noVNC_mouse_capture_elem" />
+    <ConsoleTransfers id="vm" view={{current:null}} />
+  </div>);
+  await act(async () => {});
+  const canvas = container.querySelector('canvas')!;
+  canvas.getBoundingClientRect = () => new DOMRect(0,0,100,100);
+  const capture = container.querySelector('#noVNC_mouse_capture_elem')!;
+  const release = vi.fn();
+  capture.addEventListener('mouseup',release);
+  // jsdom has no trusted device, so drive the registered listeners directly.
+  const mouse = (type:string, x:number) => {
+    const fn = events.mock.calls.find(([name,,capture]) => name === type && capture === true)![1] as EventListener;
+    fn({type,clientX:x,clientY:50,button:0,buttons:1,target:canvas,isTrusted:true} as unknown as MouseEvent);
+  };
+  for (const stop of ['release','escape','unmount']) {
+    call.mockClear();
+    mouse('mousedown',20);
+    mouse('mousemove',50);
+    expect(call).not.toHaveBeenCalled();
+    mouse('mousemove',104);
+    expect(call.mock.calls.map(([q])=>q.action)).toEqual(['filesDrag']);
+    expect(call).toHaveBeenCalledWith({action:'filesDrag',id:'vm',x:0.2,y:0.5});
+    if (stop === 'release') mouse('mouseup',105);
+    if (stop === 'escape') window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+    if (stop === 'unmount') unmount();
+    expect(call.mock.calls.map(([q])=>q.action)).toEqual(['filesDrag','filesCancelDrag']);
+    expect(document.documentElement.classList.contains('sanaka-drag-out')).toBe(false);
+  }
+  expect(release).toHaveBeenCalledTimes(3);
+});
+
+it.each([true, false])('checks drop targets and displays real byte progress (Windows shell %s)', async (windows) => {
   let notify!: Parameters<NonNullable<Window['sanakaLink']>['files']>[0];
   const call = vi.fn(async (request: Record<string, unknown>) => {
     if (request.action === 'filesStatus') return { connected: true };
@@ -16,7 +58,7 @@ it('shows the prohibited drop effect silently, accepts verified targets and disp
     return true;
   });
   window.sanakaLink = {
-    windows: true,
+    windows,
     caption: vi.fn(),
     onMaximized: vi.fn(),
     call,

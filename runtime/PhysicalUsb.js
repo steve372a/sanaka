@@ -4,18 +4,42 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = str => createHash('sha256').update(str).digest('hex');
 
-async function enumerate() {
-  const root = process.env.SANAKA_QEMU_WIN_DIR || path.join(process.resourcesPath, 'qemu');
-  const { stdout } = await exec(path.join(root, 'bin', 'sanaka-usb.exe'), [], { windowsHide: true, timeout: 5000 });
+function parseDevices(stdout, platform) {
   return stdout.split(/\r?\n/).filter(Boolean).map(line => {
     const d = JSON.parse(line);
+    // Zero selects a wildcard in QEMU. Never forward an ambiguous address.
+    if (![d.bus,d.addr].every(v => Number.isInteger(v) && v > 0 && v <= 255) ||
+        ![d.vid,d.pid].every(v => Number.isInteger(v) && v >= 0 && v <= 65535)) {
+      throw Error('USB 设备地址无效，请刷新设备列表');
+    }
+    if (platform !== 'win32') {
+      const {bus,addr,vid,pid,speed}=d;
+      // Serial numbers can disappear when the guest owns the device. A change
+      // in read permissions must not be mistaken for physical removal.
+      const key = `${platform}-${vid}-${pid}-${bus}-${addr}`;
+      const remember = d.serial && !/^\?+$/.test(d.serial) ? hash(`${vid}:${pid}:${d.serial}`) : '';
+      const name = d.name?.trim() || 'USB '+[vid,pid].map(v=>v.toString(16).padStart(4,'0')).join(':');
+      const reason = !d.access ? '' : d.access === -3 ? '当前用户没有访问此 USB 设备的权限。' : '设备暂时不可用，请检查宿主机占用情况。';
+      return {bus,addr,vid,pid,speed,key,remember,name,reason};
+    }
     const identity = hash(d.instance);
-    // Windows synthesizes a port-specific instance suffix for devices without a serial.
     const stable = !d.instance.split('\\').pop().includes('&');
     const reason = /^(winusb|libusbk|libusb0)$/i.test(d.driver) ? '' :
       `Windows 当前驱动为 ${d.driver || '未知'}，直通需要兼容 WinUSB 或 libusb 的设备。`;
     return { ...d, key: `${identity}-${d.bus}-${d.addr}`, remember: stable ? identity : '', reason };
   });
+}
+
+async function enumerate() {
+  const windows = process.platform === 'win32';
+  const root = (windows && process.env.SANAKA_QEMU_WIN_DIR) || path.join(process.resourcesPath, 'qemu');
+  const bin = path.basename(root).toLowerCase()==='bin' ? root : path.join(root,'bin');
+  const helper = path.join(bin, windows ? 'sanaka-usb.exe' : 'sanaka-usb');
+  const { stdout } = await exec(helper, [], { windowsHide: true, timeout: 5000 }).catch(error=>{
+    if (error.code === 'ENOENT') throw Error('未找到 USB 设备组件，请检查 Sanaka 安装包。');
+    throw Error('无法读取 USB 设备列表，请检查设备权限。');
+  });
+  return parseDevices(stdout, process.platform);
 }
 
 async function remove(qmp, id) {
@@ -34,7 +58,7 @@ function manager(scan = enumerate) {
   async function request(runtime, { id, op, key }) {
     const record = runtime.registry.get(id);
     if (!record?.qmpClient || record.status !== 'running') throw Error('请等待虚拟机启动完成');
-    if (record.physicalBusy || record.snapshotBusy || record.usbBusy || record.biosBusy) throw Error('请等待当前设备操作完成');
+    if (record.physicalBusy || record.snapshotBusy || record.usbBusy || record.biosBusy || record.opticalBusy) throw Error('请等待当前设备操作完成');
     const map = record.physicalUsb ||= new Map();
     const qmp = record.qmpClient;
     record.physicalBusy = true;
@@ -42,7 +66,9 @@ function manager(scan = enumerate) {
       const devices = await scan();
       if (runtime.registry.get(id) !== record || qmp !== record.qmpClient) throw Error('虚拟机已停止');
       const owned = k => runtime.registry.values().some(r => r !== record && r.qmpClient && r.physicalUsb?.has(k));
-      for (const [k, tag] of map) if (!devices.some(d => d.key===k)) {
+      for (const [k, tag] of map) {
+        const exists=devices.some(d => d.key===k);
+        if (exists && await qmp.execute('qom-get',{path:'/machine/peripheral/'+tag,property:'attached'})) continue;
         await remove(qmp,tag);
         map.delete(k);
       }
@@ -76,4 +102,4 @@ function manager(scan = enumerate) {
   }
   return {request};
 }
-module.exports = {manager};
+module.exports = {manager,parseDevices};

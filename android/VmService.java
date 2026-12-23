@@ -16,6 +16,7 @@ public final class VmService extends Service {
     static volatile String message = "";
     static volatile Process vm;
     static volatile VmSnapshots.Session snapshots;
+    static volatile RemotePcm remoteAudio;
     private static boolean snapshotBusy;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock cpuLock;
@@ -79,7 +80,7 @@ public final class VmService extends Service {
             if(auto)update("正在检测 3D 渲染器…");
             Process child=engine.launch(intent.getStringExtra("arch"),intent.getStringArrayListExtra("args"),intent.getBooleanExtra("openGL",false),auto);
             if(auto)update("正在启动 QEMU…");
-            synchronized(VmService.class){ snapshots=engine.snapshots; vm=child; }
+            synchronized(VmService.class){ remoteAudio=engine.remoteAudio(); snapshots=engine.snapshots; vm=child; }
             if(destroyed)child.destroy();
             engine.cores.start(child);
             String biosId=machineId;
@@ -108,7 +109,7 @@ public final class VmService extends Service {
             if(clipboard!=null)clipboard.close();
             synchronized(VmService.class){
                 if(snapshots!=null && snapshots.request!=null)snapshots.request.finish("");
-                vm=null; snapshots=null;
+                vm=null; snapshots=null; remoteAudio=null;
             }
             String usbFailure=SharedDirectory.close();
             if(usbFailure!=null)result=usbFailure;
@@ -124,7 +125,7 @@ public final class VmService extends Service {
     static String snapshot(String id,VmSnapshots.Session expected,String op,String tag) {
         synchronized(VmService.class){
             if(expected==null || snapshots!=expected || !id.equals(machineId) || vm==null)return VmSnapshots.error("offline");
-            if(snapshotBusy || SharedDirectory.mounted || !expected.physical.isEmpty() || expected.request!=null)return VmSnapshots.error("busy");
+            if(snapshotBusy || SharedDirectory.mounted || !expected.physical.isEmpty() || !expected.extraDiscNames.isEmpty() || expected.request!=null)return VmSnapshots.error("busy");
             snapshotBusy=true;
         }
         try(VmSnapshots client=new VmSnapshots(expected)) {
@@ -139,22 +140,19 @@ public final class VmService extends Service {
     }
 
     static void changeDisc(String id,String token,File disc,boolean temporary)throws IOException {
-        VmSnapshots.Session session;
-        synchronized(VmService.class){
-            session=snapshots;
-            if(session==null||vm==null||!id.equals(machineId)||!session.mediaToken.equals(token)){
-                throw new IOException("虚拟机已关闭或重新启动");
+        optical(id,token,disc==null?"eject":"mount","cd0",disc,disc==null?"":disc.getName());
+    }
+    static String optical(String id,String token,String op,String slot,File file,String label)throws IOException {
+        VmSnapshots.Session session=beginUSB(id);
+        try{
+            if(!session.mediaToken.equals(token))throw new IOException("虚拟机已重新启动");
+            try(VmSnapshots client=new VmSnapshots(session)){
+                return client.optical(op,slot,file,label);
+            }catch(Exception e){
+                Log.w("Sanaka","Optical drive operation failed",e);
+                throw new IOException(op.equals("add")?"无法添加光驱，请检查可用的 USB 接口":"光驱操作失败，请刷新后重试",e);
             }
-            if(snapshotBusy||session.request!=null){
-                throw new IOException("虚拟机暂时忙，请稍后重试");
-            }
-            snapshotBusy=true;
-        }
-        try(VmSnapshots client=new VmSnapshots(session)){
-            if(session!=snapshots)throw new IOException();
-            client.changeDisc(disc);
-        }catch(Exception e){throw new IOException("换盘失败，请检查光驱状态后重试",e);}
-        finally{synchronized(VmService.class){snapshotBusy=false;}}
+        }finally{endUSB();}
     }
 
     static boolean bootMenu(String id,VmSnapshots.Session session,String key) {

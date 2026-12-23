@@ -88,8 +88,6 @@ async function embedWindowsQemu(context) {
   }
 
   const entries = await fsp.readdir(qemuBinDir, { withFileTypes: true });
-  await fsp.copyFile(path.join(qemuBinDir,'sanaka-usb.exe'), path.join(targetQemuDir,'sanaka-usb.exe'));
-  await fsp.copyFile(path.resolve(__dirname,'../node_modules/three/LICENSE'),path.join(resourcesDir,'three-LICENSE'));
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const lowerName = entry.name.toLowerCase();
@@ -130,16 +128,24 @@ exports.default = async function afterPack(context) {
   });
   await fsp.copyFile(path.resolve(__dirname,'../folder/GO-LICENSE'),path.join(resources,'GO-LICENSE'));
   await fsp.copyFile(path.resolve(__dirname,'../folder/USB-LICENSE'),path.join(resources,'USB-LICENSE'));
+  await fsp.copyFile(path.resolve(__dirname,'../node_modules/three/LICENSE'),path.join(resources,'three-LICENSE'));
   if (context.electronPlatformName === 'win32') {
     await fsp.copyFile(path.resolve(__dirname,'../sanaka-tools/dist/sanaka_files.exe'),path.join(resources,'sanaka_files.exe'));
     await fsp.copyFile(path.resolve(__dirname,'../sanaka-tools/config/sanaka_files.exe.config'),path.join(resources,'sanaka_files.exe.config'));
     await embedWindowsQemu(context);
-    return;
+    return require('./verify-desktop').verifyDesktop(resources, platform);
   }
 
-  if (context.electronPlatformName !== 'darwin') {
-    return;
+  require('./native-drag').buildDrag(resources, platform, ({1:'x64',3:'arm64',4:'universal'})[context.arch]);
+  if (platform === 'linux') {
+    const target = ({1:'x64',3:'arm64'})[context.arch];
+    if (!target) throw Error('Unsupported Linux USB helper architecture');
+    const bin = path.join(resources, 'qemu', 'bin');
+    await fsp.mkdir(bin, {recursive:true});
+    execFileSync('bash', [path.resolve(__dirname,'../scripts/build-posix-usb.sh'), path.resolve(bin,'sanaka-usb'), target], {stdio:'inherit'});
+    return require('./verify-desktop').verifyDesktop(resources, platform);
   }
+  if (platform !== 'darwin') return;
 
   const plistPath = path.join(context.appOutDir, 'Sanaka.app', 'Contents', 'Info.plist');
   const packageVersion = String(packageJson.version || '0.0.0').trim();

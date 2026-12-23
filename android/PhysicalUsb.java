@@ -78,6 +78,8 @@ final class PhysicalUsb extends BroadcastReceiver {
         String id=q.optString("id"),op=q.optString("op"),key=q.optString("key");
         VmSnapshots.Session session=VmService.snapshots;
         if(session==null||!id.equals(VmService.machineId)){reply.accept("","虚拟机未启动");return;}
+        if(op.equals("list")){run(session,id,op,key,reply);return;}
+        if(!op.equals("host")&&!op.equals("guest")){reply.accept("","未知的 USB 操作");return;}
         try{
             UsbDevice dev=devices().get(key);
             if(op.equals("guest")&&dev!=null&&!manager.hasPermission(dev)){

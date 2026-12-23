@@ -78,12 +78,13 @@ static wstring folder(const vector<string> &args,vector<wstring> *selected=NULL)
         }
     }return base;
 }
-struct Entry{wstring path,name;bool dir;};
+struct Entry{wstring path,name;bool dir;unsigned long long size=0;FILETIME modified={};};
 static void collect(const wstring &path,const wstring &name,vector<Entry> &items,unsigned long long &total){
     WIN32_FILE_ATTRIBUTE_DATA data;check(items.size()<100000 && GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data));
     check(!(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT));bool dir=data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY;
-    items.push_back({path,name,dir});
-    if(!dir){total+=((unsigned long long)data.nFileSizeHigh<<32)+data.nFileSizeLow;return;}
+    auto size=dir?0:((unsigned long long)data.nFileSizeHigh<<32)+data.nFileSizeLow;
+    items.push_back({path,name,dir,size,data.ftLastWriteTime});
+    if(!dir){total+=size;return;}
     WIN32_FIND_DATAW f;HANDLE h=FindFirstFileW((path+L"\\*").c_str(),&f);check(h!=INVALID_HANDLE_VALUE);
     try{do{
         wstring sub=f.cFileName;if(sub!=L"." && sub!=L"..")collect(child(path,sub),name+L"/"+sub,items,total);
@@ -130,21 +131,74 @@ static void download(const Channel &ch,const vector<string> &args,const vector<s
     for(auto &r:roots)SHChangeNotify(r.dir?SHCNE_MKDIR:SHCNE_CREATE,SHCNF_PATHW|SHCNF_FLUSHNOWAIT,child(dest,r.name).c_str(),NULL);
     SHChangeNotify(SHCNE_UPDATEDIR,SHCNF_PATHW|SHCNF_FLUSHNOWAIT,dest.c_str(),NULL);
 }
+// Advertise selected entries only. A native drop target may seek or read a
+// subset. Never accept a filesystem path from the receiver.
+struct DragSelection {
+    string id;
+    vector<Entry> entries;
+    DWORD last=0;
+    void clear(){id.clear();entries.clear();}
+    void offer(const Channel &ch,const vector<string> &args){
+        clear();
+        vector<wstring> selected;
+        string body;
+        try{
+            folder(args,&selected);
+            unsigned long long total=0;
+            for(auto &p:selected)collect(p,leaf(p.substr(p.find_last_of(L'\\')+1)),entries,total);
+            for(auto &e:entries){
+                body+=(e.dir?"d ":"f ")+number(e.size)+" "+encode(e.name)+"\n";
+                check(body.size()<=16*1024*1024);
+            }
+            id=args[1];last=GetTickCount();
+        }catch(...){clear();body.clear();}
+        ch.request("offer/"+args[1],"POST","",L"",body);
+    }
+    void slice(const Channel &ch,const vector<string> &args){
+        string body;
+        try{
+            auto key=split(args[1],'.'),range=split(args[3],':');
+            check(key.size()==2 && !id.empty() && key[0]==id && range.size()==2);
+            auto &e=entries.at(strtoul(args[2].c_str(),NULL,10));
+            unsigned long long offset=_strtoui64(range[0].c_str(),NULL,10);
+            DWORD count=strtoul(range[1].c_str(),NULL,10);
+            check(!e.dir && count && count<=1024*1024 && offset<=e.size && count<=e.size-offset);
+            for(auto p=e.path;p.size()>3;){
+                DWORD attr=GetFileAttributesW(p.c_str());check(attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_REPARSE_POINT));
+                auto end=p.find_last_of(L'\\');if(end==wstring::npos || end<3)break;p.resize(end);
+            }
+            File src(e.path,false);BY_HANDLE_FILE_INFORMATION info;
+            check(GetFileInformationByHandle(src.h,&info) && !CompareFileTime(&info.ftLastWriteTime,&e.modified));
+            check((((unsigned long long)info.nFileSizeHigh<<32)+info.nFileSizeLow)==e.size);
+            LARGE_INTEGER pos;pos.QuadPart=offset;check(SetFilePointerEx(src.h,pos,NULL,FILE_BEGIN));
+            body.resize(count);DWORD n=0;check(ReadFile(src.h,&body[0],count,&n,NULL) && n==count);
+            last=GetTickCount();
+        }catch(...){body.clear();}
+        ch.request("slice/"+args[1],"POST","",L"",body);
+    }
+};
 static DWORD WINAPI fileWorker(void *){
     CoInitialize(NULL);Connection ch;DWORD last=GetClipboardSequenceNumber();
     InterlockedExchange(&filesOnline,0);
     // An unresponsive removable drive must never block drag and drop discovery.
     while(!ch.discover() && WaitForSingleObject(stop,5000)==WAIT_TIMEOUT){}
     if(!ch.port || ch.driveOnly){WaitForSingleObject(stop,INFINITE);CoUninitialize();return 0;}
-    while(WaitForSingleObject(stop,100)==WAIT_TIMEOUT)try{
-        string reply=ch.request("poll");InterlockedExchange(&filesOnline,1);
+    DragSelection selection;DWORD delay=100;
+    while(WaitForSingleObject(stop,delay)==WAIT_TIMEOUT)try{
+        delay=100;
+        if(!selection.id.empty() && GetTickCount()-selection.last>240000)selection.clear();
+        string reply=ch.request("poll","GET","X-Sanaka-Drag: 1\r\n");InterlockedExchange(&filesOnline,1);
         if(reply.empty()||reply=="noclip"){
             DWORD current=GetClipboardSequenceNumber();
             if(last!=current && reply.empty() && IsClipboardFormatAvailable(CF_HDROP))upload(ch,clipboardFiles(),"copy");
             last=current;continue;
         }
         auto lines=split(reply,'\n');auto args=split(lines.at(0),' ');check(args.size()==4);
-        if(args[0]=="hover"){
+        if(args[0]=="offer"){
+            selection.offer(ch,args);delay=0;
+        }else if(args[0]=="slice"){
+            selection.slice(ch,args);delay=0;
+        }else if(args[0]=="hover"){
             bool valid=false;try{folder(args);valid=true;}catch(...){}
             ch.request("hover/"+args[1]+(valid?"/ok":"/no"),"POST");
         }else if(args[0]=="export"){

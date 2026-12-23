@@ -5,6 +5,8 @@ set -euo pipefail
 [[ ${MSYSTEM:-} == UCRT64 ]] || { echo 'Use the MSYS2 UCRT64 shell.' >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out="$repo/qemu/win/vmvga"
+source "$repo/scripts/lib/windows-usb.sh"
+sanaka_windows_usb "$repo/release/usb-win" "$repo/release/qemu/win"
 mkdir -p "$repo/release/aero-build/perf"
 cd "$repo/release/aero-build"
 
@@ -19,10 +21,11 @@ fi
 python "$repo/scripts/prepare-vnc.py" "$PWD/qemu-src"
 python "$repo/scripts/prepare-performance.py" "$PWD/qemu-src"
 python "$repo/scripts/prepare-sanakagl.py" "$PWD/qemu-src" windows
+python "$repo/scripts/prepare-windows-media.py" "$PWD/qemu-src"
 python "$repo/sanakagl/build.py" windows "$PWD/sanakagl" "$out"
 cd perf
-if [[ ! -f build.ninja ]]; then
-    ../qemu-src/configure --target-list=x86_64-softmmu --enable-tcg --enable-vnc \
+if [[ ! -f build.ninja ]] || ! grep -q '^#define CONFIG_USB_LIBUSB' config-host.h; then
+    ../qemu-src/configure --target-list=x86_64-softmmu --enable-libusb --enable-tcg --enable-vnc \
         --enable-pixman --enable-slirp --disable-sdl --disable-gtk --disable-docs \
         --disable-guest-agent --disable-tools --disable-werror --disable-rust \
         --disable-debug-info --disable-plugins --disable-download --enable-whpx \

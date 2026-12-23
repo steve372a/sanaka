@@ -1169,6 +1169,18 @@ export function MachineBuilderPage() {
                   </span>}
                 </label>
               )}
+              {['tcg','mttcg'].includes(machine.system.accelerator) && <div className="form-row-align">
+                <span className="field__label">{settings.language==='zh-CN'?'JIT 缓存':'JIT cache'}</span>
+                <MaterialSelect label={settings.language==='zh-CN'?'JIT 缓存':'JIT cache'} icon={<HardwareIcon name="memory" />}
+                  value={String(machine.system.jit_cache_mib??0)}
+                  options={[{value:'0',label:settings.language==='zh-CN'?'自动':'Automatic'},...[128,256,512,768,1024,1536,2048].map(n=>({value:String(n),label:`${n} MiB`}))]}
+                  onChange={(value:string)=>updateDraft(current=>{
+                    const system={...current.system};
+                    if(value==='0')delete system.jit_cache_mib;else system.jit_cache_mib=Number(value);
+                    return {...current,system};
+                  })}/>
+                <small className="field__hint">{settings.language==='zh-CN'?'保存翻译过的指令。缓存会额外占用设备内存，建议使用自动设置。':'Caches translated instructions using additional host memory. Automatic is recommended.'}</small>
+              </div>}
               <label className="field form-row-align">
                 <span className="field__label">{t('builder.labels.cpuCores')}</span>
                 <span className="hardware-input"><HardwareIcon name="cores" />

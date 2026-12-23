@@ -1,0 +1,9 @@
+RUN  v3.2.6 <repository>
+
+ ✓ runtime/WebModeService.test.js (9 tests) 201ms
+ ✓ src/components/NoVncViewport.test.tsx (8 tests) 106ms
+
+ Test Files  2 passed (2)
+      Tests  17 passed (17)
+   Start at  12:14:37
+   Duration  24.63s (transform 132ms, setup 3.74s, collect 1.71s, tests 307ms, environment 18.31s, prepare 290ms)

@@ -58,7 +58,7 @@ final class RemoteClient {
         if(pin==null||action.equals("pair")&&!pin.equals(q.getString("pin")))throw new IOException();
         final SSLSocket s=connect(ip,pin);boolean keep=false;
         try{
-            s.setSoTimeout(65000);q.put("token",token);s.getOutputStream().write((q.toString()+"\n").getBytes(UTF_8));
+            s.setSoTimeout(action.equals("stats")?2500:65000);q.put("token",token);s.getOutputStream().write((q.toString()+"\n").getBytes(UTF_8));
             BufferedInputStream in=new BufferedInputStream(s.getInputStream());ByteArrayOutputStream line=new ByteArrayOutputStream();
             while(true){int b=in.read();if(b<0||line.size()>1048576)throw new IOException();if(b==10)break;line.write(b);}
             JSONObject reply=new JSONObject(line.toString("UTF-8"));if(reply.has("error"))throw new IOException();

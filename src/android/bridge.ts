@@ -6,6 +6,7 @@ import { makeRecentEntry } from '../lib/machine';
 import { parseSakaContent, serializeSakaMachine } from '../lib/saka';
 import { androidDefaults, diskEntry, draftId, native, notice, storedObject } from './platform';
 import { command, runtime } from './runtime';
+import { remoteMachine } from './remoteMachine';
 import type { PrepareManagedDiskRequest, ConvertDiskImageRequest, ResizeDiskImageRequest } from '../types/electron';
 
 const storage = window.SanakaNative!;
@@ -170,10 +171,10 @@ const api = {
       JSON.parse(await native('snapshot', { id: machineId, operation, tag })),
     listRunningMachines: async () => running ? [state(running)] : [],
     onRuntimeEvent: (fn: (event: unknown) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
-    startMachine: async (path: string) => {
+    startMachine: async (path: string, hostRequest?: string) => {
       try {
         const m = parseSakaContent(storage.read(path)) as SakaMachine;
-        await native('start', { id: m.id, arch: m.system.arch, args: command(m).args,
+        await native('start', { id: m.id, arch: m.system.arch, args: command(m).args, hostRequest,
           openGL: m.display.gpu === 'vmvga' && m.display.renderer === 'opengl',
           autoRenderer: m.display.gpu === 'vmvga' && m.display.renderer === 'auto',
           vnc: m.network.vnc,
@@ -187,6 +188,26 @@ const api = {
   }
 };
 window.electronAPI = api as unknown as Window['electronAPI'];
+
+window.addEventListener('android:remoteHost', event => {
+  const request = JSON.parse((event as CustomEvent<string>).detail);
+  const requestId = request.requestId;
+  void remoteMachine(request, {
+    ids: () => list().filter(e => e.kind === 'machine' && e.path === pathOf(e.id)).map(e => e.id),
+    active: () => snapshot().running || running,
+    bios: id => storage.read('biosMenu') === id,
+    failure: id => storage.read(`bootFailure-${id}`),
+    read: id => storage.read(pathOf(id)),
+    save: (m, content) => {
+      saveSaka(pathOf(m.id), content);
+      const { cpu_cores, memory_mib, boot_order } = m.system;
+      listeners.forEach(fn => fn({type:'machine-updated', machineId:m.id, bios:{cpu_cores, memory_mib, boot_order}}));
+    },
+    start: async (id, key) => (await api.runtime.startMachine(pathOf(id), key)).ok,
+    native
+  }).then(result => native('hostReply', { requestId, result }), () => native('hostReply', { requestId }))
+    .catch(() => { /* The activity has closed. */ });
+});
 
 function theme() {
   const consoleOpen = document.documentElement.classList.contains('android-view');

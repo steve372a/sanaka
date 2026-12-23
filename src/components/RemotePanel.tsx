@@ -1,7 +1,20 @@
+import { LiveStats, LiveStatsToggle } from './LiveStats';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import RFB from '@novnc/novnc';
-import { MoreIcon } from './ConsoleIcons';
+import { ArrowLeftIcon, MoreIcon, ResetIcon, PowerIcon, KeyboardIcon, DisconnectIcon, CpuIcon,
+  MemoryIcon, DriveIcon, ScreenIcon, EditIcon, PlayIcon, HomeIcon, ChevronIcon, OpticalDiscIcon } from './ConsoleIcons';
+import { ConsoleTopbar } from './ConsoleTopbar';
+import type { NoVncScaleMode } from './NoVncViewport';
+import { RemoteAudio } from './remoteAudio';
+import { observeGuestCursor } from './guestCursor';
+import { scaleGuestDisplay } from './viewportScale';
+import { usePresence } from '../hooks/usePresence';
+import { StatusChip } from './Field';
+import logoUrl from '../../assets/icons/fish.png';
+import { WindowsCaption } from './WindowsCaption';
+import { SharePanel } from './SharePanel';
+import { Snapshots } from './Snapshots';
 import { BootHelp } from './BootHelp';
 import { BiosChoices, BiosConfirm, type FirmwareKey } from './BiosMenu';
 import { MachineCard } from './MachineCard';
@@ -35,15 +48,86 @@ export function DeviceIcon({ phone = false }: { phone?: boolean }) {
   </svg>;
 }
 const short = (pin: string) => pin.slice(0, 16).toUpperCase().match(/.{4}/g)?.join(' ');
+function machineSpecs(machine: Machine) {
+  return [
+    { icon: <CpuIcon />, label: '处理器', value: `${machine.arch} · ${machine.cores} 核` },
+    { icon: <MemoryIcon />, label: '内存', value: `${machine.ram} MiB` },
+    { icon: <DriveIcon />, label: '优先启动', value: ({ disk: '硬盘', cdrom: '光驱', floppy: '软驱' } as Record<string, string>)[machine.boot] || '默认' }
+  ];
+}
+
 function Screen({ machine, close }: { machine: Machine; close: () => void }) {
   const [menu,setMenu]=useState(0);
+  const [info, setInfo] = useState(false);
+  const drawer = usePresence(info);
+  const [scale, setScale] = useState<NoVncScaleMode>('fit');
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [target,setTarget]=useState<FirmwareKey|null>(null);
+  const [panel, setPanel] = useState<'share'|'snapshots'|null>(null);
+  const [notice, setNotice] = useState('');
+  const [mounting, setMounting] = useState(false);
+  const dropdown = useRef<HTMLDivElement>(null);
+  const id = machine.id;
+  async function power(action: 'reset' | 'stop' | 'force') {
+    setMenu(0);
+    const label = { reset: '重启', stop: '关机', force: '强制关机' }[action];
+    if (powerBusy || !confirm(`确认对远程虚拟机“${machine.title}”执行${label}？未保存的内容可能丢失。`)) return;
+    setPowerBusy(true);
+    try {
+      await link(action, { id });
+      if (action === 'force') close();
+      else setNotice(`已发送${label}请求`);
+    } catch { setNotice(`${label}失败，请检查远端虚拟机状态。`); }
+    finally { setPowerBusy(false); rfb.current?.focus(); }
+  }
+  function dismissInfo() { setInfo(false); rfb.current?.focus(); }
+  useEffect(() => {
+    if (!menu && !info) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!dropdown.current?.contains(event.target as Node)) setMenu(0);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation(); setMenu(0); dismissInfo();
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [menu, info]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 5500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  async function mountTools(os: 'windows'|'linux') {
+    setMenu(0); setNotice(''); setMounting(true);
+    try {
+      await link('tools', { id, os });
+      setNotice(os === 'windows' ? '已挂载增强光盘，请在 Windows 中运行 setup.exe' : '已挂载 Linux 增强光盘');
+    } catch { setNotice('增强光盘挂载失败，请检查远端虚拟机和光驱。'); }
+    finally { setMounting(false); rfb.current?.focus(); }
+  }
   const t=useT();
   const view = useRef<HTMLDivElement>(null);
   const [state, setState] = useState('正在连接…');
   const rfb = useRef<RFB | null>(null);
+  const player = useRef<RemoteAudio | null>(null);
+  const [liveStats, setLiveStats] = useState(false);
+  const [audio, setAudio] = useState<'ready'|'lost'|'unsupported'|'off'|'waiting'>('waiting');
+  const [muted, setMuted] = useState(false);
+  const [cursor, setCursor] = useState(false);
   useEffect(() => {
     let alive = true;
+    setCursor(false);
+    setAudio('waiting');
+    setMuted(false);
+    const sound = player.current = new RemoteAudio(() => {
+      if (alive) setNotice('电脑无法播放声音，请检查系统音频输出设备。');
+    });
     const channel = {
       readyState: 0,
       protocol: 'binary',
@@ -60,6 +144,7 @@ function Screen({ machine, close }: { machine: Machine; close: () => void }) {
       close: () => {
         if (channel.readyState < 2) {
           channel.readyState = 3;
+          sound.close();
           void link('close').catch(() => {});
         }
       }
@@ -71,18 +156,33 @@ function Screen({ machine, close }: { machine: Machine; close: () => void }) {
         channel.onopen();
       } else if (!s) {
         channel.readyState = 3;
+        sound.close();
         channel.onclose({ code: 1000, reason: '' });
         setState('连接已结束');
       } else channel.onmessage({ data: Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer });
     }
     const off = window.sanakaLink?.subscribe(frame);
+    const offAudio = window.sanakaLink?.subscribeAudio?.(value => {
+      if (!alive || channel.readyState !== 1) return;
+      if (typeof value !== 'string') return sound.push(value);
+      setAudio(value);
+      if (value === 'ready') sound.start();
+      else sound.close();
+      if (value === 'lost') setNotice('声音连接已断开，请重新进入控制台。');
+      if (value === 'unsupported') setNotice('远端未提供音频。若连接的是手机，请更新手机端 Sanaka。');
+    });
+    document.addEventListener('pointerdown', sound.resume, true);
+    document.addEventListener('keydown', sound.resume, true);
     const client = (rfb.current = new RFB(view.current!, channel, { shared: true }));
+    observeGuestCursor(client, visible => { if (alive) setCursor(visible); });
     client.scaleViewport = true;
-    client.background = '#000';
+    client.background = getComputedStyle(document.documentElement).getPropertyValue('--console-surface').trim() || '#1c1724';
     client.compressionLevel = 3;
     client.qualityLevel = 6;
-    client.addEventListener('connect', () => setState(''));
-    client.addEventListener('disconnect', () => setState('连接已结束'));
+    client.addEventListener('connect', () => {
+      if (alive) { setState(''); client.focus(); }
+    });
+    client.addEventListener('disconnect', () => { if (alive) setState('连接已结束'); });
     const timer = setTimeout(
       () => void link('screen', { id: machine.id }).catch(() => setState('无法打开，需运行内置 VNC 控制台')),
       0
@@ -91,28 +191,105 @@ function Screen({ machine, close }: { machine: Machine; close: () => void }) {
       alive = false;
       clearTimeout(timer);
       off?.();
+      offAudio?.();
+      document.removeEventListener('pointerdown', sound.resume, true);
+      document.removeEventListener('keydown', sound.resume, true);
+      player.current = null;
+      sound.close();
+      rfb.current = null;
       client.disconnect();
       channel.close();
     };
-  }, [machine.id]);
+  }, [machine.id, attempt]);
+  useEffect(() => {
+    const client = rfb.current, target = view.current;
+    if (!client || !target || state) return;
+    const resize = () => scaleGuestDisplay(target, client, scale);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(target);
+    const dimensions = new MutationObserver(resize);
+    const canvas = target.querySelector('canvas');
+    if (canvas) dimensions.observe(canvas, { attributeFilter: ['width', 'height'] });
+    return () => { observer.disconnect(); dimensions.disconnect(); };
+  }, [scale, state, attempt]);
+  const connecting = state === '正在连接…';
   return (
-    <>
-      <div className="link-row">
-        <button onClick={close}>‹ 返回</button>
-        <strong>{state || machine.title}</strong>
-        {machine.biosMenu && <div className="console-dropdown">
-          <button aria-label={t('console.more')} aria-expanded={!!menu} onClick={()=>setMenu(menu?0:1)}><MoreIcon/></button>
+    <div className="app-shell app-shell--desktop app-shell--console remote-console">
+      <div className="page page--console">
+      <div className="remote-console-bar">
+        <div className="app-dragbar app-dragbar--full" aria-hidden="true" />
+        <ConsoleTopbar machineTitle={machine.title} handleBack={close} showInfo={()=>setInfo(true)}
+          status={connecting ? 'starting' : state ? 'stopped' : 'running'} scaleMode={scale}
+          setScaleMode={value=>{ setScale(value); rfb.current?.focus(); }}>
+        <div className="console-dropdown" ref={dropdown}>
+          <button className="console-topbar__btn" title={t('console.more')} aria-label={t('console.more')} aria-haspopup="menu" aria-expanded={!!menu} onClick={()=>setMenu(menu?0:1)}><MoreIcon/></button>
           {!!menu && <div className="console-dropdown__menu bios-popup" key={menu} role="menu">
-            {menu===1 ? <button className="console-dropdown__item" role="menuitem" onClick={()=>setMenu(2)}>{t('console.bios.f2')} ›</button> :
-              <BiosChoices select={key=>{setMenu(0);setTarget(key);}}/>}
+            {menu===1 ? <>
+              {machine.biosMenu && <button className="console-dropdown__item" role="menuitem" onClick={()=>setMenu(2)}><CpuIcon />{t('console.bios.f2')}<ChevronIcon /></button>}
+              {machine.consoleActions && <>
+                <button className="console-dropdown__item" role="menuitem" onClick={()=>{setMenu(0);setPanel('share');}}><FolderIcon />文件共享</button>
+                <button className="console-dropdown__item" role="menuitem" onClick={()=>{setMenu(0);setPanel('snapshots');}}><ScreenIcon />{t('console.snapshots.title')}</button>
+                <button className="console-dropdown__item" role="menuitem" disabled={mounting} onClick={()=>setMenu(3)}><OpticalDiscIcon />安装 Sanaka 增强功能程序<ChevronIcon /></button>
+              </>}
+              <LiveStatsToggle checked={liveStats} toggle={()=>{setLiveStats(v=>!v);setMenu(0);rfb.current?.focus();}}/>
+              {audio !== 'waiting' && <button className="console-dropdown__item" role="menuitem" disabled={audio !== 'ready' || !!state}
+                onClick={()=>{player.current?.setMuted(!muted);setMuted(!muted);setMenu(0);rfb.current?.focus();}}>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 9h4l5-4v14l-5-4H3z"/><path d={muted || audio !== 'ready' ? 'M16 9l6 6m0-6-6 6' : 'M16 9q3 3 0 6m3-9q6 6 0 12'}/>
+                </svg>
+                {audio==='off' ? '虚拟机未启用声音' : audio==='unsupported' ? '远端未提供音频' : audio==='lost' ? '声音连接已断开' : muted ? '开启电脑声音' : '电脑静音'}
+              </button>}
+              <button className="console-dropdown__item" role="menuitem" disabled={!!state} onClick={()=>{setMenu(0);rfb.current?.sendKey(0xff1b,'Escape');rfb.current?.focus();}}><KeyboardIcon />Esc</button>
+              <button className="console-dropdown__item" role="menuitem" disabled={!!state} onClick={()=>{setMenu(0);rfb.current?.sendCtrlAltDel();rfb.current?.focus();}}><KeyboardIcon />Ctrl + Alt + Del</button>
+              <button className="console-dropdown__item" role="menuitem" disabled={powerBusy || !!state} onClick={()=>void power('force')}><PowerIcon />强制关机</button>
+            </> : <>
+              {menu===2 ? <BiosChoices select={key=>{setMenu(0);setTarget(key);}}/> : <>
+                <button className="console-dropdown__item" role="menuitem" onClick={()=>void mountTools('windows')}>Windows</button>
+                <button className="console-dropdown__item" role="menuitem" onClick={()=>void mountTools('linux')}>Linux</button>
+              </>}
+              <button className="console-dropdown__item" role="menuitem" onClick={()=>setMenu(1)}><ArrowLeftIcon />返回</button>
+            </>}
           </div>}
           <BiosConfirm target={target} close={()=>setTarget(null)} restart={key=>link('bios',{id:machine.id,key})}/>
-        </div>}
-        <button onClick={() => rfb.current?.sendCtrlAltDel()}>Ctrl Alt Del</button>
+        </div>
+        {document.fullscreenEnabled && <button className="console-topbar__btn" disabled={!!state} aria-label="全屏" title="全屏 (Esc)" onClick={() => {
+          void view.current?.parentElement?.requestFullscreen().then(() => rfb.current?.focus()).catch(() => setNotice('无法进入全屏'));
+        }}><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>}
+        <button className="console-topbar__btn" title={t('console.reset')} aria-label={t('console.reset')} disabled={powerBusy || !!state} onClick={()=>void power('reset')}><ResetIcon /></button>
+        <button className="console-topbar__btn console-topbar__btn--danger" title="关机" aria-label="关机" disabled={powerBusy || !!state} onClick={()=>void power('stop')}><PowerIcon /></button>
+        </ConsoleTopbar>
+        {window.sanakaLink?.windows && <WindowsCaption menu={false} />}
       </div>
-      <BootHelp failure={machine.bootFailure}/>
-      <div ref={view} className="link-view" />
-    </>
+      <div className="console-viewport">
+        <BootHelp failure={machine.bootFailure}/>
+        <div className="link-stage">
+          <div ref={view} className={cursor ? 'link-view link-view--cursor' : 'link-view'} />
+          <LiveStats open={liveStats && !state} client={rfb} remoteId={id}/>
+        </div>
+        {state && <div className="console-state remote-connection" role="status">
+          {connecting && <div className="console-state__spinner"/>}
+          <p className="console-state__text">{state}</p>
+          {!connecting && <button className="button" onClick={()=>{setState('正在连接…');setAttempt(n=>n+1);}}>重新连接</button>}
+        </div>}
+      </div>
+      {drawer.mounted && <div className={'console-drawer-backdrop' + (drawer.visible ? ' console-drawer-backdrop--visible' : '')} onClick={dismissInfo}>
+        <aside className={'console-drawer' + (drawer.visible ? ' console-drawer--visible' : '')} role="dialog" aria-label={t('console.infoTitle')} onClick={event=>event.stopPropagation()}>
+          <div className="console-drawer__header"><h2 className="console-drawer__title">{t('console.infoTitle')}</h2>
+            <button autoFocus className="console-drawer__close" aria-label={t('app.close')} onClick={dismissInfo}><DisconnectIcon /></button>
+          </div>
+          <div className="console-drawer__body spec-list">
+            {[{icon:<ScreenIcon/>,label:'远程虚拟机',value:machine.title},...machineSpecs(machine),{icon:<DeviceIcon/>,label:'连接',value:state || 'Remote · VNC'}].map(row=>
+              <div className="spec-row" key={row.label}><span className="spec-row__label"><span className="spec-row__icon">{row.icon}</span>{row.label}</span><span className="spec-row__value">{row.value}</span></div>)}
+          </div>
+        </aside>
+      </div>}
+      {panel==='share' && <SharePanel remote id={id} close={()=>setPanel(null)}/>}
+      {panel==='snapshots' && <Snapshots machineId={id} close={()=>setPanel(null)}
+        request={({operation,tag})=>link('snapshot',{id,operation,tag})}/>}
+      {(mounting || notice) && <div className="remote-console-notice" role="status">{mounting ? '正在挂载增强光盘…' : notice}</div>}
+      </div>
+    </div>
   );
 }
 function Guide({ done }: { done: () => void }) {
@@ -242,16 +419,16 @@ export function RemotePanel({ close }: { close: () => void }) {
     timer=setTimeout(update,1000);
     return ()=>{active=false;clearTimeout(timer);};
   },[screen?.id,screen?.biosMenu]);
-  async function refresh() {
+  async function refresh(openFirst = false) {
     const n = ++generation.current;
     const result = await link<Machine[]>('list');
     if (n === generation.current) {
       setItems(result);
+      if (openFirst && !android && result.length) select(result[0].id);
       setError(previous => previous === '连接已断开，请重新连接' ? '' : previous);
     }
   }
   useEffect(() => {
-    if (android) return;
     const check = () =>
       void link<Host | null>('status')
         .then(setHost)
@@ -282,7 +459,7 @@ export function RemotePanel({ close }: { close: () => void }) {
   };
   function back() {
     if (busy && !guide) return;
-    if (screen) setScreen(null);
+    if (screen) { setScreen(null); void refresh().catch(()=>setError('连接已断开，请重新连接')); }
     else if (edit) setEdit(null);
     else if (guide) setGuide(false);
     else if (machine) select('');
@@ -308,6 +485,96 @@ export function RemotePanel({ close }: { close: () => void }) {
       await link('start', {id:m.id});
       await refresh();
     });
+  }
+  if (items && !screen && !edit && !guide && !android) {
+    const running = machine?.status === 'running';
+    const stopped = machine?.status === 'stopped';
+    const choose = (id: string) => { select(id); setError(''); };
+    const changePower = (action: 'stop'|'reset') => {
+      if (!machine || !confirm(`确认${action==='stop'?'关机':'重启'} ${machine.title}？未保存的内容可能丢失。`)) return;
+      void run('操作中…', async()=>{await link(action, {id:machine.id}); await refresh();});
+    };
+    return <Sheet close={back} workspace>
+      <div className="app-shell app-shell--desktop remote-library remote-desktop">
+        <div className="app-shell__window">
+          <div className="app-dragbar app-dragbar--sidebar" aria-hidden="true" />
+          {window.sanakaLink?.windows && <WindowsCaption menu={false}/>}
+          <div className="app-shell__surface">
+            <aside className="app-sidebar">
+              <button className="workspace-brand" onClick={()=>choose('')} aria-label="返回远程虚拟机列表">
+                <img className="workspace-brand__logo" src={logoUrl} alt="" />
+                <span className="workspace-brand__text"><strong>Sanaka</strong><small>Remote</small></span>
+              </button>
+              <div className="workspace-sidebar__section">
+                <button className={'workspace-sidebar__create'+(!machine?' workspace-sidebar__create--active':'')} title={ip} onClick={()=>choose('')}>
+                  <span className="workspace-sidebar__icon"><DeviceIcon phone={activeDevice?.kind==='phone'} /></span>
+                  <span className="workspace-sidebar__text">{activeDevice?.name || ip}</span>
+                </button>
+              </div>
+              <div className="workspace-sidebar__section workspace-sidebar__section--machines">
+                <div className="workspace-sidebar__label">{t('home.recentMachines')}</div>
+                <nav className="workspace-sidebar__list" aria-label={t('home.recentMachines')}>
+                  {items.map(m=><button key={m.id} disabled={!!busy} title={m.title} onClick={()=>choose(m.id)}
+                    className={'workspace-sidebar__item'+(m.id===selected?' workspace-sidebar__item--active':'')}>
+                    <span className="workspace-sidebar__icon workspace-sidebar__icon--machine"><ScreenIcon /></span>
+                    <span className="workspace-sidebar__item-copy"><strong>{m.title}</strong><small>{m.templateLabel || m.arch}</small>{m.author && <small>{m.author}</small>}</span>
+                    <span className="workspace-sidebar__item-state" data-running={m.status==='running'}>{t(`common.states.${m.status}`)}</span>
+                  </button>)}
+                </nav>
+              </div>
+              <div className="workspace-sidebar__section workspace-sidebar__section--footer">
+                <button className="workspace-sidebar__utility" disabled={!!busy} onClick={leave} title="断开连接">
+                  <span className="workspace-sidebar__icon"><DisconnectIcon /></span><span className="workspace-sidebar__text">断开连接</span>
+                </button>
+                <button className="workspace-sidebar__utility" disabled={!!busy} onClick={()=>{leave();close();}} title="返回本地">
+                  <span className="workspace-sidebar__icon"><HomeIcon /></span><span className="workspace-sidebar__text">返回本地</span>
+                </button>
+              </div>
+            </aside>
+            <main className="app-shell__content" key={machine?.id || 'list'}>
+              <div className="remote-actions">
+                <button className="icon-button" title={machine?'返回列表':'返回本地'} aria-label={machine?'返回列表':'返回本地'} disabled={!!busy} onClick={back}><ArrowLeftIcon /></button>
+                <span>{activeDevice?.name || 'Remote'} · {ip}</span>
+                <button className="icon-button" title="刷新" aria-label="刷新" disabled={!!busy} onClick={()=>void run('刷新中…',refresh)}><ResetIcon /></button>
+              </div>
+              {busy && <div className="remote-message" role="status">{busy}</div>}
+              {error && <div className="warning-banner" role="alert">{error}</div>}
+              {machine ? <div className="page page--details"><div className="details-container">
+                <section className="details-preview-section">
+                  <MachineVisual entry={{templateLabel:machine.templateLabel,status:'saved'}} className="details-preview"
+                    imageClassName="details-preview__image" placeholderLabel={t('home.previewEmpty')} isRunning={running}
+                    onPlayClick={!busy && (running || stopped) ? ()=>openMachine(machine) : undefined} />
+                </section>
+                <section className="details-header-section">
+                  <div className="details-header-main"><h1 className="details-title">{machine.title}</h1>
+                    <div className="details-meta-row"><p className="details-subtitle">{machine.templateLabel || machine.arch}</p>
+                      <StatusChip tone={running?'success':undefined}>{t(`common.states.${machine.status}`)}</StatusChip>
+                    </div>
+                  </div>
+                  <div className="details-header-actions">
+                    {running ? <>
+                      <button className="button button--secondary details-edit-button" disabled={!!busy} onClick={()=>changePower('reset')}><ResetIcon />重启</button>
+                      <button className="button button--secondary details-edit-button" disabled={!!busy} onClick={()=>changePower('stop')}><PowerIcon />关机</button>
+                    </> : <button className="button button--secondary details-edit-button" disabled={!!busy || !stopped} onClick={()=>setEdit(machine)}><EditIcon />{t('details.editConfig')}</button>}
+                    <button className="button details-edit-button" disabled={!!busy || !(running || stopped)} onClick={()=>openMachine(machine)}>{running?<ScreenIcon/>:<PlayIcon/>}{running?'进入控制台':'开机'}</button>
+                  </div>
+                </section>
+                <section className="details-config-section"><h2 className="details-section-title">{t('details.configuration')}</h2>
+                  <div className="details-config-card">{machineSpecs(machine).map(row=><div key={row.label} className="details-config-item">
+                    <span className="details-config-item__icon">{row.icon}</span>
+                    <span className="details-config-item__copy"><span className="details-config-item__label">{row.label}</span><span className="details-config-item__value">{row.value}</span></span>
+                  </div>)}</div>
+                </section>
+              </div></div> : <div className="machine-list">
+                <div className="machine-list__header"><h1 className="machine-list__title">{t('home.recentMachines')}</h1><span className="machine-list__count">{items.length}</span></div>
+                {!items.length && <div className="machine-list__empty">这台设备上没有最近使用或正在运行的虚拟机。</div>}
+                <div className="machine-list__grid">{items.map(m=><MachineCard key={m.id} item={{...m,templateLabel:m.templateLabel||m.arch}} status={m.status} onClick={()=>choose(m.id)} />)}</div>
+              </div>}
+            </main>
+          </div>
+        </div>
+      </div>
+    </Sheet>;
   }
   if (items && !screen && !edit && !guide) return <Sheet close={back} full={android}>
     <div className="remote-library">
@@ -353,7 +620,7 @@ export function RemotePanel({ close }: { close: () => void }) {
     </div>
   </Sheet>;
   return (
-    <Sheet close={back} full={!!screen}>
+    <Sheet close={back} workspace={!!screen}>
       {screen ? (
         <Screen machine={screen} close={back} />
       ) : (
@@ -444,7 +711,7 @@ export function RemotePanel({ close }: { close: () => void }) {
                           setRecent(ip);
                           try { localStorage.setItem('remote.lastDevice',ip); } catch { /* Storage is optional. */ }
                           setItems([]);
-                          await refresh();
+                          await refresh(true);
                         })
                       }
                     >
@@ -481,9 +748,9 @@ export function RemotePanel({ close }: { close: () => void }) {
                       下一步
                     </button>
                   </div>
-                  {!android && (
                     <section>
-                      <h3>共享这台设备</h3>
+                      <h3 className="remote-heading"><DeviceIcon phone={android}/>共享这台设备</h3>
+                      {android && <p>允许同一局域网的电脑或手机管理这里的虚拟机。请保持 Sanaka 打开，切到后台时系统可能暂停连接。</p>}
                       {host ? (
                         <>
                           <p>
@@ -511,6 +778,7 @@ export function RemotePanel({ close }: { close: () => void }) {
                             <input
                               type="password"
                               autoComplete="new-password"
+                              maxLength={128}
                               placeholder="设置密码（至少 8 位）"
                               value={secret}
                               onChange={(e) => setSecret(e.target.value)}
@@ -531,7 +799,6 @@ export function RemotePanel({ close }: { close: () => void }) {
                         </>
                       )}
                     </section>
-                  )}
                 </>
               )}
               {busy && <p role="status">{busy}</p>}

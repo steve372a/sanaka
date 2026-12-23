@@ -1,0 +1,194 @@
+{
+  "mode": "tag",
+  "browser": "159.0.4402.72",
+  "qemu": {
+    "qemu": {
+      "micro": 1,
+      "minor": 1,
+      "major": 11
+    },
+    "package": ""
+  },
+  "clients": 2,
+  "samples": [
+    {
+      "stage": "start",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "normal0",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "normal1",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "normal2",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "normal3",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "miss",
+      "diff": [
+        0,
+        19032
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "recovered",
+      "diff": [
+        0,
+        19032
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "beforeFocus",
+      "diff": [
+        0,
+        19032
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "focus",
+      "diff": [
+        0,
+        19032
+      ],
+      "fullRequests": [
+        1,
+        1
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "rejoin",
+      "diff": [
+        0,
+        0
+      ],
+      "fullRequests": [
+        1,
+        2
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "alone",
+      "diff": [
+        0
+      ],
+      "fullRequests": [
+        1,
+        2
+      ],
+      "size": [
+        720,
+        400
+      ]
+    },
+    {
+      "stage": "idle",
+      "diff": [
+        0
+      ],
+      "fullRequests": [
+        1,
+        2
+      ],
+      "size": [
+        720,
+        400
+      ]
+    }
+  ],
+  "dropped": 1
+}

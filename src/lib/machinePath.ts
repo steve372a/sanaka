@@ -1,5 +1,14 @@
 const MACHINE_CONFIG_NAME = 'machine.svm';
 
+export function siblingMachinePath(source: string, title: string, platform: string) {
+  const split = Math.max(source.lastIndexOf('/'), source.lastIndexOf('\\'));
+  if (split < 0 || !title || /[\/\\\x00-\x1f]/.test(title) || /[. ]$/.test(title)) {
+    throw new Error('Invalid machine folder name');
+  }
+  const suffix = platform === 'darwin' && !/\.saka$/i.test(title) ? '.saka' : '';
+  return source.slice(0, split + 1) + title + suffix;
+}
+
 export function normalizeMachinePathIdentity(value: string | null | undefined): string {
   if (!value) return '';
 
