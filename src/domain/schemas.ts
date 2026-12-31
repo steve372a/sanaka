@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import videoMemory from '../../runtime/videoMemory.json';
+
+const vramSize = z.number().refine(size => videoMemory.steps.includes(size)).optional();
 
 export const displayFrontendSchema = z.enum(['sanaka', 'spice', 'vnc']);
 export const displayBackendHintSchema = z.enum(['spice', 'vnc']);
@@ -202,6 +205,7 @@ export const sakaMachineSchema = z.object({
   display: z.object({
     frontend: displayFrontendSchema,
     gpu: z.string(),
+    vram_mb: vramSize,
     renderer: z.enum(['default', 'opengl', 'auto']).optional(),
     sanaka: z
       .object({

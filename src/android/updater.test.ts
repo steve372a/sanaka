@@ -1,14 +1,16 @@
 import { expect, it, vi } from 'vitest';
 import { createMobileUpdater } from './updater';
+import { detectUpdateChannel } from '../../runtime/UpdateManifest';
 
 function updater(version = '0.9.0-beta') {
   let skipped = '';
   const store = {read:()=>skipped,write:(_:string,s:string)=>{skipped=s; return true;},post:vi.fn(),mac:()=>''};
   const request = vi.fn(async (action:string,args:Record<string,unknown>) => {
     if (action === 'downloadUpdate') return 'sanaka.apk';
-    if (args.channel === 'release' || args.source === 'raw') throw Error('offline');
+    const channel = version === '0.9.1-beta' ? 'release' : 'beta';
+    if (args.channel !== channel || args.source === 'raw') throw Error('offline');
     return `version="0.9.1-beta"
-channel="beta"
+channel="${channel}"
 notes="test"
 url="https://github.com/steve372a/sanaka/releases/tag/v0.9.1-beta"
 [[assets]]
@@ -34,6 +36,7 @@ it('falls back, remembers skips across checks and still notifies on a manual che
 });
 it('selects the ARM64 APK, deduplicates downloads and refuses downgrades',async()=>{
   const {api,request}=updater('0.9.1-beta');
+  expect(detectUpdateChannel('0.9.1-beta')).toBe('release');
   expect(await api.downloadLatest!()).toMatchObject({code:'NO_UPDATE'});
   const download=()=>api.downloadLatest!({force:true});
   const [a,b]=await Promise.all([download(),download()]);

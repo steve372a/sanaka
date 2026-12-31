@@ -5,7 +5,8 @@ import path from 'node:path';
 import { createMachineFromTemplate } from '../src/domain/templates';
 import { QemuDetector } from './QemuDetector';
 import { QemuCommandBuilder } from './QemuCommandBuilder';
-import { classifyRaw } from './QemuArgsSync';
+import { classifyRaw, normalizeCustomArgs } from './QemuArgsSync';
+import { serializeSakaMachine, parseSakaContent } from '../src/lib/saka';
 
 function request() {
   const machine = createMachineFromTemplate('win7');
@@ -72,6 +73,30 @@ describe('Windows 7 Aero', () => {
     expect(args).toEqual(expect.arrayContaining(['pc-q35-9.2,vmport=on', 'tcg,thread=multi', 'max',
       'mptsas1068,id=scsi0', '127.0.0.1:1,websocket=5700']));
     expect(classifyRaw('-device vmvga,3d=off').source).toBe('custom');
+  });
+
+  it.each([16, 32, 64, 128, 256, 512])('round trips the %i MB 3D device without duplicating custom arguments', size => {
+    const options = request();
+    const device = `vmvga,3d=on,vgpu=9,vgamem_mb=${size}`;
+    const { machine } = normalizeCustomArgs(createMachineFromTemplate('win7'), [`-device ${device}`]);
+    const display = parseSakaContent(serializeSakaMachine(machine)).display;
+    expect(display).toMatchObject({ gpu: 'vmvga', vram_mb: size });
+    expect(machine.advanced.qemu_args).toBe('');
+    options.machine.display = display;
+    expect(builder.build(options).args.filter(s => s.startsWith('vmvga,'))).toEqual([device]);
+    expect(classifyRaw(`-device ${device},unknown=on`).source).toBe('custom');
+  });
+
+  it('applies the saved memory only to SVGA 3D', () => {
+    const options = request();
+    const display = options.machine.display;
+    display.vram_mb = 256;
+    display.gpu = 'std';
+    expect(builder.build(options).args.join(' ')).not.toContain('vgamem_mb');
+    display.gpu = 'virtio-vga';
+    expect(builder.build(options).args.join(' ')).not.toContain('vgamem_mb');
+    display.gpu = 'vmvga';
+    expect(builder.build(options).args.join(' ')).toContain('vmvga,3d=on,vgpu=9,vgamem_mb=256');
   });
 
   it('leaves ordinary VMware SVGA on the stock binary', () => {

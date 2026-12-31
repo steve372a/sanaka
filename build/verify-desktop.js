@@ -19,7 +19,7 @@ async function verifyDesktop(resources, platform, root = path.resolve(__dirname,
   }
   const sources = new Set(['main.js', 'preload.js', 'dist/index.html', 'dist/web.html']);
   for (const entry of fs.readdirSync(path.join(root, 'runtime'))) {
-    if (entry.endsWith('.js') && !entry.endsWith('.test.js')) sources.add(`runtime/${entry}`);
+    if (entry.endsWith('.json') || (entry.endsWith('.js') && !entry.endsWith('.test.js'))) sources.add(`runtime/${entry}`);
   }
   const assets = fs.readdirSync(path.join(root, 'dist/assets'), {recursive:true, withFileTypes:true});
   for (const ext of ['.js', '.css']) {

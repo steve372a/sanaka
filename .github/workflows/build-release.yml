@@ -306,6 +306,8 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    # This release is staged manually from the verified desktop artifacts.
+    if: github.ref != 'refs/tags/v0.9.1-beta'
     name: Verify five installers and prepare release
     needs:
       - build-windows-x64

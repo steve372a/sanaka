@@ -1,0 +1,31 @@
+.app-shell--desktop .app-shell__surface .app-shell__content:has(> .creation-wizard) {
+  padding: 0;
+  overflow: hidden;
+}
+.creation-wizard {
+  display: block;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.material-select__menu.wizard-select-menu {
+  padding:5px; border:1px solid var(--line); border-radius:12px;
+  background:var(--input-surface-strong); box-shadow:0 8px 24px #180e351a,0 2px 6px #180e350c;
+  transform-origin:top center; animation:wizard-menu-in .26s cubic-bezier(.15,.85,.18,1) both;
+  overscroll-behavior:contain; scrollbar-width:thin;
+}
+.wizard-select-menu.material-select__menu--up {transform-origin:bottom center}
+.wizard-select-menu.material-select__menu--closing.material-select__menu {animation:wizard-menu-out .15s ease-in both;pointer-events:none}
+.wizard-select-menu .material-select__option {
+  display:flex;gap:9px;padding:7px 10px;min-height:36px;border-radius:8px;font:inherit;font-size:13px;
+  animation:wizard-option-in .19s ease-out backwards;
+}
+.wizard-select-menu .material-select__option--active {background:var(--interactive-hover)}
+.wizard-select-menu .material-select__option--selected {background:var(--primary-soft);color:color-mix(in srgb,var(--link-accent) 56%,var(--text))}
+.wizard-select-menu .material-select__check {order:1;margin-left:auto;color:inherit}
+@keyframes wizard-menu-in {from{opacity:0;transform:scale(.985,.78)}}
+@keyframes wizard-menu-out {to{opacity:0;transform:scale(.99,.92)}}
+@keyframes wizard-option-in {from{opacity:0;transform:translateY(-3px)}}
+html[data-reduced-motion=true] .wizard-select-menu .material-select__option {animation:none}
+@media(prefers-reduced-motion:reduce){.material-select__menu.wizard-select-menu,.wizard-select-menu .material-select__option{animation:none!important}}

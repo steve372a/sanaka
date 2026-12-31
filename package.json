@@ -1,8 +1,8 @@
 {
   "name": "sanaka",
   "productName": "Sanaka",
-  "version": "0.9.0-beta",
-  "developmentBuild": { "android": "v181-A-Media2-VNC24 · 39", "desktop": "Desktop · 39" },
+  "version": "0.9.1-beta",
+  "developmentBuild": { "android": "v181-A-Media2-VNC24 · 40", "desktop": "Desktop · 40" },
   "description": "Sanaka desktop frontend",
   "main": "main.js",
   "scripts": {

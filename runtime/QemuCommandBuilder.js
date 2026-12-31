@@ -1,5 +1,11 @@
 const { isX86MachineType, deriveStableMacAddress, resolveQemuShareDir, resolveUefiFirmware } = require('./QemuHost');
-const VMVGA_DEVICE = 'vmvga,3d=on,vgpu=9,vgamem_mb=128';
+const videoMemory = require('./videoMemory.json');
+const VMVGA_PREFIX = 'vmvga,3d=on,vgpu=9,vgamem_mb=';
+const VMVGA_DEVICE = VMVGA_PREFIX + videoMemory.defaultMb;
+
+function vmvgaMemory(device) {
+  return videoMemory.steps.find(size => device === VMVGA_PREFIX + size);
+}
 
 function tokenizeUserArgs(input) {
   const tokens = [];
@@ -241,7 +247,7 @@ function mapAudioDevice(machine, audioBackend, hostPlatform) {
   return [];
 }
 
-function buildDisplayArgs(machineArch, gpu) {
+function buildDisplayArgs(machineArch, gpu, vram) {
   if (machineArch === 'ppc') {
     if (gpu === 'cirrus-vga') return ['-vga', 'cirrus'];
     return ['-vga', 'std'];
@@ -251,7 +257,10 @@ function buildDisplayArgs(machineArch, gpu) {
   if (gpu === 'virtio-gpu-pci') return ['-device', 'virtio-gpu-pci'];
   if (gpu === 'cirrus-vga') return ['-vga', 'cirrus'];
   if (gpu === 'vmware-svga') return ['-vga', 'vmware'];
-  if (gpu === 'vmvga') return ['-vga', 'none', '-device', VMVGA_DEVICE];
+  if (gpu === 'vmvga') {
+    const device = videoMemory.steps.includes(vram) ? VMVGA_PREFIX + vram : VMVGA_DEVICE;
+    return ['-vga', 'none', '-device', device];
+  }
   if (gpu === 'qxl') return ['-vga', 'qxl'];
   if (gpu === 'std' || gpu === 'VGA') return ['-vga', 'std'];
   return ['-vga', 'std'];
@@ -510,7 +519,7 @@ class QemuCommandBuilder {
     }
 
     if (machine.display.gpu !== 'none') {
-      args.push(...buildDisplayArgs(guestArch, machine.display.gpu));
+      args.push(...buildDisplayArgs(guestArch, machine.display.gpu, machine.display.vram_mb));
     }
 
     const cdromAttachment = resolveCdromAttachment(guestArch, machineType);
@@ -590,7 +599,8 @@ class QemuCommandBuilder {
     }
 
     if (machine.peripherals?.usb_tablet) {
-      if (android && ['arm', 'aarch64', 'riscv64', 'ppc64'].includes(guestArch)) {
+      if ((android && ['arm', 'aarch64', 'riscv64', 'ppc64'].includes(guestArch)) ||
+          (guestArch === 'aarch64' && machineType === 'virt' && !passthroughArgs.some(a => /xhci|ehci/.test(a)))) {
         args.push('-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0');
       } else {
         args.push('-usb', '-device', 'usb-tablet');
@@ -641,6 +651,7 @@ class QemuCommandBuilder {
 module.exports = {
   biosInfo,
   VMVGA_DEVICE,
+  vmvgaMemory,
   QemuCommandBuilder,
   chooseAccelerator,
   resolveBinaryKey,

@@ -9,6 +9,7 @@ import './styles/console-mobile.css';
 import './styles/update-download.css';
 import './styles/builder-floating-save.css';
 import './styles/windows.css';
+import './styles/desktop-fonts.css';
 
 if (window.sanakaLink?.windows) {
   document.documentElement.classList.add('windows-shell');

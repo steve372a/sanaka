@@ -10,6 +10,7 @@ import { getElementTransitionOrigin } from './lib/fullscreenTransition';
 import { machineRoute } from './lib/routes';
 import { HomePage } from './pages/HomePage';
 import { MachineBuilderPage } from './pages/MachineBuilderPage';
+import { CreationWizard } from './pages/CreationWizard';
 import { MachineConsolePage } from './pages/MachineConsolePage';
 import { MachineDetailsPage } from './pages/MachineDetailsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -68,6 +69,7 @@ function VncViewerLayout() {
 
 function MainLayout() {
   const navigate = useNavigate();
+  const wizard = new URLSearchParams(useLocation().search).get('wizard');
   const {
     ready,
     aboutOpen,
@@ -148,7 +150,7 @@ function MainLayout() {
             <main className="app-shell__content">
               <Routes>
                 <Route path="/" element={<HomePage />} />
-                <Route path="/machines/new" element={<MachineBuilderPage />} />
+                <Route path="/machines/new" element={wizard ? <CreationWizard key={wizard} /> : <MachineBuilderPage />} />
                 <Route path="/machines/:machineId" element={<MachineDetailsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

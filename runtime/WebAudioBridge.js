@@ -32,6 +32,9 @@ class WebAudioBridge extends EventEmitter {
     this.channels = options.channels || 2;
     this.bitsPerSample = options.bitsPerSample || 16;
     this.captureFilePath = path.join(this.runtimeDir, 'web-audio.wav');
+    this.qmp = options.qmp;
+    this.pending = Promise.resolve();
+    this.idleTimer = null;
     this.watchTimer = null;
     this.filePosition = 0;
     this.active = false;
@@ -53,25 +56,78 @@ class WebAudioBridge extends EventEmitter {
     return encodeWavHeader(0x7ffff000, this.sampleRate, this.channels, this.bitsPerSample);
   }
 
-  async start() {
-    this.closed = false;
+  start() {
+    clearTimeout(this.idleTimer);
+    this.pending = this.pending.catch(() => {}).then(async () => {
+      if (this.closed) throw new Error('Guest has stopped');
+      if (!this.active) await this.#beginCapture();
+      this.#scheduleIdleStop();
+    });
+    return this.pending;
+  }
+
+  subscribe(handler) {
+    clearTimeout(this.idleTimer);
+    this.on('chunk', handler);
+    return () => {
+      this.off('chunk', handler);
+      this.#scheduleIdleStop();
+    };
+  }
+
+  async #captureIndex() {
+    const captures = await this.qmp.humanMonitorCommand('info capture');
+    const line = captures.split(/\r?\n/).find(row => row.includes(` to ${this.monitorPath}:`));
+    return line?.match(/^\[(\d+)\]:/)?.[1];
+  }
+
+  async #beginCapture() {
+    // HMP parses backslashes inside quotes as escape sequences, even on Windows.
+    this.monitorPath = this.captureFilePath.split(path.sep).join('/');
+    const quoted = JSON.stringify(this.monitorPath);
+    await fs.promises.mkdir(this.runtimeDir, { recursive: true });
+    await fs.promises.rm(this.captureFilePath, { force: true });
+    const result = await this.qmp.humanMonitorCommand(
+      `wavcapture ${quoted} audio0 ${this.sampleRate} ${this.bitsPerSample} ${this.channels}`
+    );
+    // QMP can return a successful response containing an HMP error or deprecation warning.
+    if (await this.#captureIndex() === undefined) throw new Error(result.trim() || 'QEMU did not register a capture');
+    if (this.closed) return;
     this.active = true;
     this.headerSent = false;
     this.filePosition = 0;
-    await fs.promises.mkdir(this.runtimeDir, { recursive: true });
-    await fs.promises.rm(this.captureFilePath, { force: true }).catch(() => null);
-    this.log(`[web-audio] capture file prepared at ${this.captureFilePath}`);
+    this.log('[web-audio] wavcapture enabled');
     this.#scheduleWatch();
   }
 
+  #scheduleIdleStop() {
+    clearTimeout(this.idleTimer);
+    if (!this.active || this.listenerCount('chunk')) return;
+    this.idleTimer = setTimeout(() => {
+      this.pending = this.pending.then(async () => {
+        if (!this.active || this.listenerCount('chunk')) return;
+        const index = await this.#captureIndex();
+        if (index !== undefined) await this.qmp.humanMonitorCommand(`stopcapture ${index}`);
+        await this.#cleanUp();
+      }).catch(error => this.log(`[web-audio] stopcapture failed: ${error.message}`));
+    }, 1500);
+    this.idleTimer.unref?.();
+  }
+
   async stop() {
+    this.closed = true;
+    clearTimeout(this.idleTimer);
+    this.removeAllListeners('chunk');
+    await this.#cleanUp();
+  }
+
+  async #cleanUp() {
     this.active = false;
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
       this.watchTimer = null;
     }
-    this.closed = true;
-    this.removeAllListeners('chunk');
+    await fs.promises.rm(this.captureFilePath, { force: true });
   }
 
   #scheduleWatch() {

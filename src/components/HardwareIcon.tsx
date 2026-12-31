@@ -1,4 +1,4 @@
-const paths = {
+export const paths = {
   arch: 'M8 3h8v6H8zM3 15h7v6H3zM14 15h7v6h-7zM12 9v3M6.5 15v-3h11v3',
   accelerator: 'M3 18a10 10 0 1 1 18 0H3ZM12 15l5-6M6 12l1 1m5-6v1',
   machine: 'M3 3h18v18H3zM6.5 6.5h7v7h-7zM17 7v6M7 17h6m4 0h.1',

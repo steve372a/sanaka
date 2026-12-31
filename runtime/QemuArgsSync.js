@@ -1,4 +1,4 @@
-const { deriveStableMacAddress, tokenizeUserArgs, VMVGA_DEVICE, splitAdvancedUserArgs, resolveBinaryKey } = require('./QemuCommandBuilder');
+const { deriveStableMacAddress, tokenizeUserArgs, vmvgaMemory, splitAdvancedUserArgs, resolveBinaryKey } = require('./QemuCommandBuilder');
 
 const CONTROLLED_BINDINGS = {
   title: 'machine.title',
@@ -147,7 +147,7 @@ function classifyRaw(raw) {
     if (device === 'intel-hda' || device === 'AC97' || device === 'sb16' || device === 'virtio-sound-pci') {
       return { source: 'controlled', bindingKey: CONTROLLED_BINDINGS.soundCard };
     }
-    if (device === 'virtio-gpu-pci' || device === 'virtio-vga' || tokens[1] === VMVGA_DEVICE) {
+    if (device === 'virtio-gpu-pci' || device === 'virtio-vga' || vmvgaMemory(tokens[1])) {
       return { source: 'controlled', bindingKey: CONTROLLED_BINDINGS.gpu };
     }
     if (device === 'usb-tablet') {
@@ -270,10 +270,13 @@ function applyControlledEdit(machine, bindingKey, raw) {
       if (tokens[0] === '-device') {
         const device = tokens[1].split(',')[0];
         if (!device) return null;
+        const size = vmvgaMemory(tokens[1]);
+        if (device === 'vmvga' && !size) return null;
         return {
           ...machine,
           display: {
             ...machine.display,
+            ...(size && { vram_mb: size }),
             gpu: device
           }
         };
@@ -532,7 +535,7 @@ function classifyGeneratedCommandPair(args, index) {
     if (device === 'intel-hda' || device === 'AC97' || device === 'sb16' || device === 'virtio-sound-pci') {
       return { flag, value, bindingKey: CONTROLLED_BINDINGS.soundCard, removable: true };
     }
-    if (device === 'virtio-gpu-pci' || device === 'virtio-vga') {
+    if (device === 'virtio-gpu-pci' || device === 'virtio-vga' || vmvgaMemory(value)) {
       return { flag, value, bindingKey: CONTROLLED_BINDINGS.gpu, removable: true };
     }
     if (device === 'usb-tablet') {

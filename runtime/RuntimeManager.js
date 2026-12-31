@@ -793,6 +793,7 @@ class RuntimeManager {
       noReboot: launchArgs.includes('-no-reboot'),
       clipboardBridgeService: null,
       webAudioBridge: null,
+      webAudioAvailable: launchArgs.some((arg, i) => launchArgs[i - 1] === '-audiodev' && /(?:^|,)id=audio0(?:,|$)/.test(arg)),
       machine,
       logStream
     });
@@ -866,7 +867,6 @@ class RuntimeManager {
       });
       record.status = status?.running === false ? 'starting' : 'running';
       await this.#applyClipboardBridge(record, runtimeDir);
-      await this.#applyWebAudioBridge(record, runtimeDir);
       this.registry.set(record);
 
       this.emitEvent(
@@ -1031,11 +1031,23 @@ class RuntimeManager {
     if (!record?.qmpClient || !record.machine || record.snapshotBusy || record.opticalBusy || record.physicalBusy || record.usbBusy) return {ok:false,error:'busy'};
     record.opticalBusy = true;
     try {
-      const drives = await opticalDrives(record,op,slot,isoPath,async (file, target) => {
+      const resolveDisc = async (file, target) => {
         const dir = path.join(this.app.getPath('userData'), 'runtime', toRuntimeDirectoryName(machineId));
         await fsPromises.mkdir(dir, {recursive:true});
         return this.#resolveLaunchPathForQemu(file,dir,`optical-${target}`,() => {});
-      });
+      };
+      if (op === 'add-tools') {
+        const tools = await this.sanakaToolsService.ensureBundledIso();
+        await opticalDrives(record, 'add', null, '', resolveDisc);
+        const extra = `sncd${record.discSerial}`;
+        try {
+          return { ok: true, drives: await opticalDrives(record, 'mount', extra, tools, resolveDisc) };
+        } catch (error) {
+          await opticalDrives(record, 'remove', extra, '', resolveDisc).catch(() => {});
+          throw error;
+        }
+      }
+      const drives = await opticalDrives(record,op,slot,isoPath,resolveDisc);
       return {ok:true,drives};
     } catch { return {ok:false,error:'optical'}; }
     finally { record.opticalBusy = false; }
@@ -1227,7 +1239,7 @@ class RuntimeManager {
     }
 
     if (record.webAudioBridge) {
-      await this.#stopWebAudioCapture(record).catch(() => null);
+      // QEMU has already exited and closed its capture handle.
       await record.webAudioBridge.stop().catch(() => null);
     }
 
@@ -1300,6 +1312,26 @@ class RuntimeManager {
     return record.webAudioBridge.getState();
   }
 
+  async ensureWebAudio(machineId) {
+    const record = this.registry.get(machineId);
+    if (!record?.webAudioAvailable || !record.qmpClient || !['running', 'paused'].includes(record.status)) return null;
+    // Only web listeners need a WAV capture. Local DirectSound works independently.
+    record.webAudioBridge ??= new WebAudioBridge({
+      machineId,
+      runtimeDir: path.dirname(record.logPath),
+      qmp: record.qmpClient,
+      log: message => { if (record.logStream) appendRuntimeLogLine(record.logStream, message); }
+    });
+    const bridge = record.webAudioBridge;
+    try {
+      await bridge.start();
+      return bridge.getState();
+    } catch (error) {
+      bridge.log(`[web-audio] failed to enable wavcapture: ${error.message}`);
+      return null;
+    }
+  }
+
   onWebAudioChunk(machineId, handler) {
     const record = this.registry.get(machineId);
     if (!record?.webAudioBridge || typeof handler !== 'function') {
@@ -1309,10 +1341,7 @@ class RuntimeManager {
     const wrapped = (chunk) => {
       handler(chunk);
     };
-    record.webAudioBridge.on('chunk', wrapped);
-    return () => {
-      record.webAudioBridge?.off('chunk', wrapped);
-    };
+    return record.webAudioBridge.subscribe(wrapped);
   }
 
   getWebAudioHeader(machineId) {
@@ -1386,78 +1415,6 @@ class RuntimeManager {
     }
 
     record.clipboardBridge = record.clipboardBridgeService.getState();
-  }
-
-  async #applyWebAudioBridge(record, runtimeDir) {
-    if (!record.qmpClient) {
-      return;
-    }
-
-    const configuredAudioBackend = record.machine?.advanced?.audio_backend;
-    if (configuredAudioBackend === 'none' || configuredAudioBackend === 'spice') {
-      if (record.logStream) {
-        appendRuntimeLogLine(
-          record.logStream,
-          `[web-audio] skipped: audio backend ${configuredAudioBackend} does not expose audiodev=audio0`
-        );
-      }
-      return;
-    }
-
-    if (!record.webAudioBridge) {
-      record.webAudioBridge = new WebAudioBridge({
-        machineId: record.machineId,
-        runtimeDir,
-        log: (message) => {
-          const activeRecord = this.registry.get(record.machineId);
-          if (activeRecord?.logStream) {
-            appendRuntimeLogLine(activeRecord.logStream, message);
-          }
-        }
-      });
-      await record.webAudioBridge.start();
-    }
-
-    try {
-      if (record.logStream) {
-        appendRuntimeLogLine(
-          record.logStream,
-          `[web-audio] enabling wavcapture on audiodev=audio0 -> ${record.webAudioBridge.captureFilePath}`
-        );
-      }
-      await record.qmpClient.humanMonitorCommand(
-        `wavcapture "${record.webAudioBridge.captureFilePath}" audio0 44100 16 2`
-      );
-      if (record.logStream) {
-        appendRuntimeLogLine(record.logStream, '[web-audio] wavcapture enabled');
-      }
-    } catch (error) {
-      if (record.logStream) {
-        appendRuntimeLogLine(
-          record.logStream,
-          `[web-audio] failed to enable wavcapture: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-      await record.webAudioBridge.stop().catch(() => null);
-      record.webAudioBridge = null;
-    }
-  }
-
-  async #stopWebAudioCapture(record) {
-    if (!record?.qmpClient) {
-      return;
-    }
-
-    try {
-      await record.qmpClient.humanMonitorCommand('stopcapture all');
-    } catch (error) {
-      if (record.logStream) {
-        appendRuntimeLogLine(
-          record.logStream,
-          `[web-audio] stopcapture failed: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-    }
   }
 
   async #resolveMachineLaunchPaths(machine, runtimeDir, log) {

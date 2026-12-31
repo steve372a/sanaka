@@ -6,12 +6,14 @@ import { useT } from '../hooks/useT';
 import { checkMachinePaths, makeWorkspaceMachineItems, resolveWorkspaceSelection } from '../lib/machine';
 import { isSameMachinePath } from '../lib/machinePath';
 import { machineRoute } from '../lib/routes';
+import { isWebMode } from '../lib/webMode';
 import { useAppStore } from '../store/AppStore';
 import type { WorkspaceMachineItem } from '../domain/schemas';
 import { MachineDetailsPage } from './MachineDetailsPage';
 
 export function HomePage() {
   const navigate = useNavigate();
+  const create = () => navigate(window.SanakaNative || isWebMode() ? '/machines/new' : '/machines/new?wizard=start');
   const location = useLocation();
   const {
     draft,
@@ -114,7 +116,7 @@ export function HomePage() {
             <strong>{t('home.emptyTitle')}</strong>
             <p>{t('home.emptyDescription')}</p>
             <div className="home-empty-state__actions">
-              <button className="button button--primary" type="button" onClick={() => navigate('/machines/new')}>
+              <button className="button button--primary" type="button" onClick={create}>
                 {t('app.create')}
               </button>
               <button className="button button--secondary" type="button" onClick={handleOpenConfig}>
@@ -158,7 +160,7 @@ export function HomePage() {
               <strong>{t('home.emptyTitle')}</strong>
               <p>{t('home.emptyDescription')}</p>
               <div className="home-empty-state__actions">
-                <button className="button button--primary" type="button" onClick={() => navigate('/machines/new')}>
+                <button className="button button--primary" type="button" onClick={create}>
                   {t('app.create')}
                 </button>
                 <button className="button button--secondary" type="button" onClick={handleOpenConfig}>

@@ -8,6 +8,8 @@ describe('UpdateService helpers', () => {
   it('detects beta channel from version', () => {
     expect(detectUpdateChannel('0.0.1-beta')).toBe('beta');
     expect(detectUpdateChannel('0.0.1')).toBe('release');
+    expect(detectUpdateChannel('0.9.1-beta')).toBe('release');
+    expect(detectUpdateChannel('0.9.0-beta')).toBe('beta');
   });
 
   it('compares release higher than beta prerelease', () => {

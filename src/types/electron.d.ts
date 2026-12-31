@@ -134,6 +134,8 @@ export interface ReclaimDiskSpaceResult extends DiskImageMutationResult {
 }
 
 export interface AppMetadata {
+  logicalProcessors?: number;
+  memoryMiB?: number;
   name: string;
   version: string;
   platform: string;
@@ -237,6 +239,7 @@ export interface SharedFolderEnvironment {
 }
 
 export interface QemuEnvironment {
+  verifiedAccelerator?: 'whpx' | 'hvf' | 'kvm';
   checkedAt: string;
   platform: string;
   arch: string;
@@ -446,7 +449,7 @@ export interface StopMachineResult {
 }
 
 export interface ChangeMediaRequest {
-  op?: 'list'|'add'|'mount'|'eject'|'remove';
+  op?: 'list'|'add'|'mount'|'eject'|'remove'|'add-tools';
   slot?: string;
   machineId: string;
   isoPath: string;
@@ -583,7 +586,7 @@ export interface ElectronApi {
     scanQemuDirectories: () => Promise<QemuDirectoryScanResult>;
     cancelQemuDirectoryScan: () => Promise<{ ok: true; cancelled: boolean }>;
     validateQemuDirectory: (path: string) => Promise<QemuDirectoryValidationResult>;
-    getRuntimeEnvironment: () => Promise<QemuEnvironment>;
+    getRuntimeEnvironment: (probe?: 'x86_64' | 'i386' | 'aarch64' | 'vmvga') => Promise<QemuEnvironment>;
     getSharedFolderEnvironment?: () => Promise<SharedFolderEnvironment>;
     buildQemuArgList?: (machine: import('../domain/schemas').SakaMachine) => Promise<{ args: QemuArgItem[] }>;
     getFullQemuCommand?: (machine: import('../domain/schemas').SakaMachine) => Promise<{ args: FullQemuCommandArgItem[] }>;

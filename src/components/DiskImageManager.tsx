@@ -1,4 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useLayoutEffect, useId } from 'react';
+import './disk-tabs.css';
 import { createPortal } from 'react-dom';
 import { Checkbox } from './Checkbox';
 import { Toast } from './Toast';
@@ -8,20 +9,52 @@ import { getWebResourceDisplayName, isExternalWebResource, isWebMode, showWebMod
 import { useT } from '../hooks/useT';
 import type { DiskInterface } from '../domain/schemas';
 
-// 镜像格式选项
-const imageFormats = [
-  { value: 'qcow2', label: 'QCOW2 (QEMU)' },
-  { value: 'qed', label: 'QED (QEMU Enhanced)' },
-  { value: 'qcow', label: 'QCOW (Legacy)' },
-  { value: 'vmdk', label: 'VMDK (VMware)' },
-  { value: 'vpc', label: 'VHD (Virtual PC)' },
-  { value: 'vdi', label: 'VDI (VirtualBox)' },
-  { value: 'raw', label: 'IMG (Raw)' }
-] as const;
-
-type ImageFormat = typeof imageFormats[number]['value'];
+import { imageFormats, importedDisk, inferFormatFromPath, plannedDisk, validImage, imageName, type ImageFormat } from '../lib/imageDraft';
 type CapacityUnit = 'MB' | 'GB';
 type TabType = 'import' | 'browse' | 'create' | 'manage' | 'partitions';
+
+function ImageTabs({active, change, locked, panel}: {
+  active: TabType; change: (tab: TabType) => void; locked: boolean; panel: string;
+}) {
+  const t = useT();
+  const bar = useRef<HTMLDivElement>(null);
+  const tabIcons = { import: ImportIcon, browse: BrowseIcon, create: CreateIcon, manage: ManageIcon, partitions: ManageIcon };
+  const tabs = (Object.keys(tabIcons) as TabType[]).filter(key => key !== 'partitions' || window.electronAPI.disks?.workspace);
+  useLayoutEffect(() => {
+    const list = bar.current!;
+    const button = list.querySelector<HTMLElement>('[aria-selected=true]');
+    if (!button) return;
+    const place = () => {
+      list.style.setProperty('--tab-x', `${button.offsetLeft}px`);
+      list.style.setProperty('--tab-y', `${button.offsetTop}px`);
+      list.style.setProperty('--tab-width', `${button.offsetWidth}px`);
+      list.style.setProperty('--tab-height', `${button.offsetHeight}px`);
+    };
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(place);
+    observer.observe(list);
+    for (const child of Array.from(list.children)) observer.observe(child);
+    return () => observer.disconnect();
+  }, [active, tabs.length]);
+
+  return <div ref={bar} role="tablist" data-count={tabs.length} aria-label={t('diskManager.title')} className="disk-image-manager__tabs">
+    {tabs.map((key, index) => {
+      const Icon = tabIcons[key];
+      return <button key={key} id={`${panel}-${key}`} role="tab" type="button" aria-selected={key === active}
+        aria-controls={panel} tabIndex={key === active ? 0 : -1} disabled={locked}
+        className={`disk-image-manager__tab${key === active ? ' disk-image-manager__tab--active' : ''}`}
+        onClick={() => change(key)} onKeyDown={event => {
+          const target = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+            Home: 0, End: tabs.length - 1 }[event.key];
+          if (target === undefined) return;
+          event.preventDefault();
+          change(tabs[target]);
+          (bar.current!.children[target] as HTMLElement).focus({preventScroll:true});
+        }}><Icon/><span>{t(`diskManager.tabs.${key}`)}</span></button>;
+    })}
+  </div>;
+}
 
 interface DiskImageInfo {
   id: string;
@@ -250,22 +283,6 @@ const CleanupIcon = () => (
   </svg>
 );
 
-function inferFormatFromPath(filePath: string): ImageFormat {
-  const ext = filePath.split('.').pop()?.toLowerCase() || 'raw';
-  const formatMap: Record<string, ImageFormat> = {
-    qcow2: 'qcow2',
-    qed: 'qed',
-    qcow: 'qcow',
-    vmdk: 'vmdk',
-    vhd: 'vpc',
-    vpc: 'vpc',
-    vdi: 'vdi',
-    img: 'raw',
-    raw: 'raw'
-  };
-  return formatMap[ext] || 'raw';
-}
-
 function toDisplayCapacity(bytes: number) {
   if (bytes <= 0) {
     return { size: 0, unit: 'GB' as CapacityUnit };
@@ -304,6 +321,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
     window.electronAPI.disks.draftFolder?.(machineId).then(path => setStage({id: machineId, path})).catch(() => setCreateError(t('diskManager.create.failed')));
   }, [machineId, savedPath, isOpen, existingDisks.length, bundlePath]);
   const [activeTab, setActiveTab] = useState<TabType>('import');
+  const panelId = useId();
   const [importedImages, setImportedImages] = useState<DiskImageInfo[]>([]);
   const [expandedImageId, setExpandedImageId] = useState<string | null>(null);
   const [isVisible, setIsVisible] = useState(false);
@@ -361,10 +379,11 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
   useEffect(() => {
     if (!isOpen || !['browse','partitions'].includes(activeTab)) return;
     let cancelled = false;
+    const planned = existingDisks.flatMap(d => d.pending_create ? [{path:d.path,name:d.path.split('/').pop()!,format:d.format || inferFormatFromPath(d.path),virtualSize:d.pending_create.size,actualSize:0,unit:d.pending_create.unit}] : []);
     setSelectedLocalImages(new Set());
     if (!bundlePath) {
       setLoadingLocal(false);
-      setLocalImages(existingDisks.flatMap(d => d.pending_create ? [{path:d.path,name:d.path.split('/').pop()!,format:d.format || inferFormatFromPath(d.path),virtualSize:d.pending_create.size,actualSize:0,unit:d.pending_create.unit}] : []));
+      setLocalImages(planned);
       return;
     }
 
@@ -373,17 +392,17 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
       try {
         const result = await window.electronAPI.disks.listLocalImages(bundlePath);
         if (cancelled) return;
-        setLocalImages(result.images.map((img: { path: string; name: string; format: string; size: number; unit: string }) => ({
+        setLocalImages([...planned,...result.images.filter(img => !planned.some(d=>d.path===img.path)).map((img: { path: string; name: string; format: string; size: number; unit: string }) => ({
           path: img.path,
           name: img.name,
           format: inferFormatFromPath(img.path),
           virtualSize: img.size,
           actualSize: img.size,
           unit: img.unit as CapacityUnit
-        })));
+        }))]);
       } catch {
         if (cancelled) return;
-        setLocalImages([]);
+        setLocalImages(planned);
       }
       setLoadingLocal(false);
     };
@@ -400,7 +419,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
       const records = await Promise.all(
         existingDisks.map(async (disk) => {
           const isManaged = disk.storage_mode === 'managed';
-          const resolvedPath = isManaged && bundlePath ? `${bundlePath}/${disk.path}`.replace(/\/+/g, '/') : disk.path;
+          const resolvedPath = disk.pending_create ? undefined : isManaged && bundlePath ? `${bundlePath}/${disk.path}`.replace(/\/+/g, '/') : disk.path;
           const fallbackCapacity = disk.pending_create ? { size: disk.pending_create.size, unit: disk.pending_create.unit } : { size: 0, unit: 'GB' as CapacityUnit };
 
           const base: DiskImageInfo = {
@@ -474,39 +493,10 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
     }
     const picked = await window.electronAPI.dialogs.pickDisk();
     if (!picked?.path) return;
-    if (window.SanakaNative && existingDisks.some(d=>d.path===picked.path)) {
+    if (existingDisks.some(d=>d.path===picked.path)) {
       showToast(t('diskManager.title')==='镜像管理'?'这块硬盘已经挂载。':'This disk is already attached.');return;
     }
-
-    const detectedFormat = inferFormatFromPath(picked.path);
-
-    const newImage: DiskImageInfo = {
-      id: `disk-${Date.now()}`,
-      path: picked.path,
-      name: picked.path.split(/[/\\]/).pop() || 'unnamed',
-      format: detectedFormat,
-      virtualSize: 0,
-      actualSize: 0,
-      unit: 'GB'
-    };
-
-    setImportedImages(prev => [...prev, newImage]);
-
-    const newDisk = {
-      id: newImage.id,
-      path: picked.path,
-      format: detectedFormat,
-      interface: defaultInterface,
-      boot: existingDisks.length === 0,
-      readonly: false,
-      storage_mode: 'external' as const,
-      source_path: '',
-      image_options: {
-        compression: false,
-        sparse: false,
-        preallocate: false
-      }
-    };
+    const newDisk = importedDisk(picked.path, defaultInterface, existingDisks.length === 0);
     onDisksChange([...existingDisks, newDisk]);
     showToast(t('diskManager.toast.imported'));
   }, [bundlePath, existingDisks, onDisksChange, defaultInterface, showToast, t]);
@@ -554,19 +544,20 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
   }, [localImages, selectedLocalImages, existingDisks, onDisksChange, defaultInterface, showToast, t]);
 
   const handleCreateImage = useCallback(async () => {
-    const fileExtension = newImageFormat === 'raw' ? 'img' : newImageFormat;
-    const normalizedName = newImageName.trim().replace(new RegExp(`\\.${fileExtension}$`, 'i'), '');
     if (creating) return;
     setCreated(''); setCreateError('');
-    if (!normalizedName || /[\\/:*?"<>|]/.test(normalizedName) || /^\.+$/.test(normalizedName) || !Number.isFinite(newImageSize) || newImageSize < 1) {
+    if (!validImage(newImageName,newImageSize)) { setCreateError(t('diskManager.create.invalid')); return; }
+    const disk = plannedDisk(newImageName,newImageSize,defaultInterface,existingDisks.length===0,newImageFormat,newImageUnit,newImagePreallocate);
+    let relativePath = disk.path;
+    const normalizedName = imageName(relativePath);
+    if (!validImage(normalizedName, newImageSize)) {
       setCreateError(t('diskManager.create.invalid')); return;
     }
-    let relativePath = `Disks/${normalizedName}.${fileExtension}`;
     const name = relativePath.slice(6);
     if (existingDisks.some(d => d.path.split(/[/\\]/).pop()?.toLowerCase() === name.toLowerCase())) {
       setCreateError(t('diskManager.create.duplicate')); return;
     }
-    const id = `disk-${Date.now()}`;
+    const id = disk.id;
     setCreating(true);
     try {
       let folder = bundlePath;
@@ -582,12 +573,7 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
         }
         relativePath = result.relativePath;
       }
-      onDisksChange([...existingDisks, {
-        id, path: relativePath, format:newImageFormat, interface:defaultInterface,
-        boot:existingDisks.length===0, readonly:false, storage_mode:'managed', source_path:'',
-        image_options:{compression:false,sparse:false,preallocate:newImagePreallocate},
-        pending_create:folder ? undefined : {size:newImageSize,unit:newImageUnit}
-      }]);
+      onDisksChange([...existingDisks, {...disk, path:relativePath, pending_create:folder ? undefined : disk.pending_create}]);
       setNewImageName('');
       setNewImageSize(20);
       const message = `${name} · ${newImageSize} ${newImageUnit} · ${t(folder ? 'diskManager.create.done' : 'diskManager.create.pending')}`;
@@ -852,45 +838,8 @@ export function DiskImageManager({ isOpen, onClose, existingDisks, onDisksChange
           </button>
         </div>
 
-        <div className="disk-image-manager__tabs" onClickCapture={event=>{if(locked)event.stopPropagation();}}>
-          <button
-            className={`disk-image-manager__tab ${activeTab === 'import' ? 'disk-image-manager__tab--active' : ''}`}
-            onClick={() => setActiveTab('import')}
-            type="button"
-          >
-            <ImportIcon />
-            <span>{t('diskManager.tabs.import')}</span>
-          </button>
-          <button
-            className={`disk-image-manager__tab ${activeTab === 'browse' ? 'disk-image-manager__tab--active' : ''}`}
-            onClick={() => setActiveTab('browse')}
-            type="button"
-          >
-            <BrowseIcon />
-            <span>{t('diskManager.tabs.browse')}</span>
-          </button>
-          <button
-            className={`disk-image-manager__tab ${activeTab === 'create' ? 'disk-image-manager__tab--active' : ''}`}
-            onClick={() => setActiveTab('create')}
-            type="button"
-          >
-            <CreateIcon />
-            <span>{t('diskManager.tabs.create')}</span>
-          </button>
-          <button
-            className={`disk-image-manager__tab ${activeTab === 'manage' ? 'disk-image-manager__tab--active' : ''}`}
-            onClick={() => setActiveTab('manage')}
-            type="button"
-          >
-            <ManageIcon />
-            <span>{t('diskManager.tabs.manage')}</span>
-          </button>
-          {window.electronAPI.disks?.workspace && <button type="button" className={`disk-image-manager__tab ${activeTab==='partitions'?'disk-image-manager__tab--active':''}`} onClick={()=>setActiveTab('partitions')}>
-            <ManageIcon/><span>{t('diskManager.tabs.partitions')}</span>
-          </button>}
-        </div>
-
-        <div className="disk-image-manager__content">
+        <ImageTabs active={activeTab} change={setActiveTab} panel={panelId} locked={locked}/>
+        <div className="disk-image-manager__content" id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${activeTab}`} key={activeTab}>
           {activeTab==='partitions' && <PartitionManager images={images} busy={diskBusy} setBusy={setDiskBusy}
             onDeleted={file=>setLocalImages(prev=>prev.filter(d=>resolveFile(d.path)!==file))}/>}
           {activeTab === 'import' && (

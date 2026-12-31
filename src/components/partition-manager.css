@@ -1,5 +1,4 @@
 .disk-image-manager.partition-mode{width:min(1040px,96vw);max-width:1040px;position:relative}
-.disk-image-manager__tabs{flex-wrap:wrap}
 .partitions fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:12px;color:var(--text)}
 .partitions button,.partitions select,.partitions input{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:10px;min-height:34px;background:var(--panel-soft);padding:6px 10px;color:var(--text);min-width:0;max-width:100%}
 .partitions button{cursor:pointer;overflow-wrap:anywhere}
@@ -44,4 +43,4 @@
 .partition-confirm::backdrop{background:#0007}
 .partition-confirm .partition-tools{justify-content:flex-end}
 .partition-confirm input{accent-color:var(--primary-strong)}
-@media(max-width:700px){.partition-body{grid-template-columns:minmax(0,1fr)}.partition-body nav{flex-direction:row;overflow:auto}.partition-body nav button{flex:none;max-width:165px}.partition-list button{min-height:40px}.platform-android .disk-image-manager__tab:last-child:nth-child(odd){grid-column:1/-1}.partition-list{max-height:none}.partition-confirm{position:fixed}}
+@media(max-width:700px){.partition-body{grid-template-columns:minmax(0,1fr)}.partition-body nav{flex-direction:row;overflow:auto}.partition-body nav button{flex:none;max-width:165px}.partition-list button{min-height:40px}.partition-list{max-height:none}.partition-confirm{position:fixed}}

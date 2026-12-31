@@ -187,6 +187,7 @@ interface AppStoreValue {
   applyTemplateSelection: (templateKey: string) => Promise<void>;
   updateDraft: (updater: (machine: SakaMachine) => SakaMachine) => void;
   saveDraft: (mode?: 'save' | 'saveAs', overrideTitle?: string) => Promise<string | null>;
+  saveNewMachine: (machine: SakaMachine) => Promise<string | null>;
   openSakaByPath: (
     filePath: string,
     options?: { refreshRecents?: boolean }
@@ -613,8 +614,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const saveDraft = useCallback(
-    async (mode: 'save' | 'saveAs' = 'save', overrideTitle?: string) => {
+  const persistDraft = useCallback(
+    async (draft: MachineDraft | null, mode: 'save' | 'saveAs' = 'save', overrideTitle?: string) => {
       if (!draft) return null;
       try {
         let machineToSave = overrideTitle
@@ -695,7 +696,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [draft, pushRecent, recents, settings.language]
+    [pushRecent, recents, settings.language]
+  );
+
+  const saveDraft = useCallback(
+    (mode?: 'save' | 'saveAs', title?: string) => persistDraft(draft, mode, title), [persistDraft, draft]
+  );
+  const saveNewMachine = useCallback(
+    (machine: SakaMachine) => persistDraft({ machine: sakaMachineSchema.parse(machine), dirty: true }), [persistDraft]
   );
 
   const openSakaPayload = useCallback(
@@ -1224,6 +1232,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       applyTemplateSelection,
       updateDraft,
       saveDraft,
+      saveNewMachine,
       openSakaByPath,
       openSakaDialog,
       persistSettings,
@@ -1271,6 +1280,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       ready,
       recents,
       saveDraft,
+      saveNewMachine,
       setLanguage,
       setTheme,
       setReduceMotion,

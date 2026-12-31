@@ -503,7 +503,7 @@ export function AppHeader({ onLogoClick }: AppHeaderProps) {
             type="button"
             aria-label={t('home.sidebarCreate')}
             title={t('home.sidebarCreate')}
-            onClick={() => navigate(`/machines/new?template=win11&fresh=${Date.now()}`)}
+            onClick={() => navigate(`/machines/new?wizard=${Date.now()}`)}
           >
             <span className="workspace-sidebar__icon">
               <SidebarIcon name="plus" />

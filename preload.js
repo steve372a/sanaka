@@ -75,7 +75,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     scanQemuDirectories: () => ipcRenderer.invoke('runtime:scan-qemu-directories'),
     cancelQemuDirectoryScan: () => ipcRenderer.invoke('runtime:cancel-qemu-directory-scan'),
     validateQemuDirectory: (directoryPath) => ipcRenderer.invoke('runtime:validate-qemu-directory', directoryPath),
-    getRuntimeEnvironment: () => ipcRenderer.invoke('runtime:get-environment'),
+    getRuntimeEnvironment: (probe) => ipcRenderer.invoke('runtime:get-environment', probe),
     getSharedFolderEnvironment: () => ipcRenderer.invoke('runtime:get-shared-folder-environment'),
     buildQemuArgList: (machine) => ipcRenderer.invoke('runtime:build-qemu-arg-list', machine),
     getFullQemuCommand: (machine) => ipcRenderer.invoke('runtime:get-full-qemu-command', machine),

@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { DiskInterface, SakaMachine } from '../domain/schemas';
 import { SectionCard, StatusChip } from '../components/Field';
 import { GpuCompatibility } from '../android/GpuCompatibility';
-import '../styles/renderer.css';
+import { SwitchGpuDialog, VideoMemory } from '../components/VideoMemory';
 import { EnhancementsGuide } from '../components/EnhancementsGuide';
 import { VncSettings } from '../components/VncSettings';
 import { MaterialSelect } from '../components/MaterialSelect';
@@ -504,6 +504,7 @@ export function MachineBuilderPage() {
   const shouldCreateFresh = freshToken !== null;
   const androidHost = Boolean(window.SanakaNative);
   const [builderDialog, setBuilderDialog] = useState<'gpu' | 'enhancements' | null>(null);
+  const [requestedRenderer, requestRenderer] = useState<SakaMachine['display']['renderer']>();
   const hostArch = runtimeEnvironment?.arch || appMeta?.arch || null;
 
   const showArchWarning = useMemo(() => {
@@ -750,6 +751,14 @@ export function MachineBuilderPage() {
   }
 
   const selectedTemplateKey = machine.template.key;
+  const rendererActive = !!(usesVmvga && canUseVmvga);
+  const selectGpu = (gpu: string, selected?: SakaMachine['display']['renderer']) => {
+    updateDraft(current => ({ ...current,
+      system: gpu === 'vmvga' && !(whpx3d && current.system.accelerator === 'whpx')
+        ? { ...current.system, accelerator: 'mttcg' } : current.system,
+      display: { ...current.display, gpu, ...(selected && { renderer: selected }) }
+    }));
+  };
   const presets = cpuPresets[machine.system.arch] ?? [];
   const cpuKey = `${machine.id}:${machine.system.arch}`;
   const customCpu = customCpuFor === cpuKey || (cpuModel !== '' && !presets.includes(cpuModel));
@@ -785,6 +794,11 @@ export function MachineBuilderPage() {
 
   return (
     <div className="page page--builder" ref={pageRef}>
+      <SwitchGpuDialog open={!!requestedRenderer} available={!!canUseVmvga} close={() => requestRenderer(undefined)}
+        accept={() => {
+          if (requestedRenderer && canUseVmvga) selectGpu('vmvga', requestedRenderer);
+          requestRenderer(undefined);
+        }} />
       {builderDialog === 'gpu' && (
         <GpuCompatibility close={(completed) => setBuilderDialog(completed ? 'enhancements' : null)} />
       )}
@@ -1209,27 +1223,32 @@ export function MachineBuilderPage() {
                   onChange={(nextValue: string) => updateDraft((current) => ({ ...current, system: { ...current.system, sound_card: nextValue } }))}
                 />
               </div>
-              <div className="form-row-align">
-                <span className="field__label">{t('builder.labels.gpu')}</span>
-                <MaterialSelect
-                  label={t('builder.labels.gpu')}
-                  icon={<HardwareIcon name="gpu" />}
-                  value={machine.display.gpu}
-                  options={visibleGpuOptions}
-                  rawValues={settings.experimental.rawQemuValues}
-                  onChange={(nextValue: string) => {
-                    updateDraft((current) => ({ ...current,
-                      system: nextValue === 'vmvga' && !(whpx3d && current.system.accelerator === 'whpx')
-                        ? { ...current.system, accelerator: 'mttcg' } : current.system,
-                      display: { ...current.display, gpu: nextValue }
-                    }));
-                  }}
-                />
+              <div className="gpu-options">
+                <div className="form-row-align">
+                  <span className="field__label">{t('builder.labels.gpu')}</span>
+                  <MaterialSelect
+                    label={t('builder.labels.gpu')}
+                    icon={<HardwareIcon name="gpu" />}
+                    value={machine.display.gpu}
+                    options={visibleGpuOptions}
+                    rawValues={settings.experimental.rawQemuValues}
+                    onChange={gpu => selectGpu(gpu)}
+                  />
+                </div>
+                <SettingsDisclosure open={usesVmvga}>
+                  <div className="form-row-align vram-row">
+                    <span className="field__label">{t('builder.labels.vram')}</span>
+                    <VideoMemory value={machine.display.vram_mb}
+                      change={size => updateDraft(current => ({ ...current, display: { ...current.display,
+                        vram_mb: size
+                      } }))} />
+                  </div>
+                  <div className="field__hint gpu-hint" style={{gridColumn:'1 / -1'}}>
+                    {t(canUseVmvga ? (whpx3d ? 'builder.labels.vmvgaWhpx' : 'builder.labels.vmvgaHint') : 'builder.labels.vmvgaMissing')}
+                    {androidHost && !usesGL && <button type="button" onClick={()=>setBuilderDialog('gpu')}><HardwareIcon name="test" />测试 Vulkan 兼容性</button>}
+                  </div>
+                </SettingsDisclosure>
               </div>
-                {usesVmvga && <div className="field__hint gpu-hint" style={{gridColumn:'1 / -1'}}>
-                  {t(canUseVmvga ? (whpx3d ? 'builder.labels.vmvgaWhpx' : 'builder.labels.vmvgaHint') : 'builder.labels.vmvgaMissing')}
-                  {androidHost && !usesGL && <button type="button" onClick={()=>setBuilderDialog('gpu')}><HardwareIcon name="test" />测试 Vulkan 兼容性</button>}
-                </div>}
             </div>
           </SectionCard>
 
@@ -1320,17 +1339,19 @@ export function MachineBuilderPage() {
               change={vnc => updateDraft(current => current.id === machine.id ? { ...current, network: { ...current.network, vnc } } : current)} />}
             <div style={{ marginBottom: '20px' }}>
               <div className="field-grid">
-                {usesVmvga && canUseVmvga && (androidHost || runtimeEnvironment?.platform === 'win32') &&
+                {(androidHost || runtimeEnvironment?.platform === 'win32') &&
                   <div className="form-row-align renderer-row">
                     <span className="field__label">{t('builder.labels.renderer')}</span>
                     <div className="renderer-picker">
-                      <div className="renderer-switch" role="radiogroup" aria-label={t('builder.labels.renderer')} data-mode={renderer}>
+                      <div className="renderer-switch" role={rendererActive ? 'radiogroup' : 'group'} aria-label={t('builder.labels.renderer')}
+                        data-locked={!rendererActive} data-mode={renderer}>
                         {(['auto','default','opengl'] as const).map(value => {
                           const gl = value === 'opengl';
                           return <label key={value}>
-                            <input type="radio" name="vm-renderer" value={value} checked={value === renderer}
+                            {rendererActive ? <input type="radio" name="vm-renderer" value={value} checked={value === renderer}
                               aria-describedby={value === 'default' ? undefined : `renderer-${value}-hint`}
                               onChange={() => updateDraft(current => ({ ...current, display: { ...current.display, renderer: value } }))} />
+                              : <button type="button" aria-haspopup="dialog" onClick={() => requestRenderer(value)} />}
                             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round">
                               {value === 'auto' ? <><path d="M10 3c.9 6.4 2.6 8.1 9 9-6.4.9-8.1 2.6-9 9-.9-6.4-2.6-8.1-9-9 6.4-.9 8.1-2.6 9-9Z"/><path d="M19 1v6m-3-3h6m-2 12v4m-2-2h4"/></>
                                 : gl ? <><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/><path d="m7.5 4.5 9 5"/></>
@@ -1340,7 +1361,7 @@ export function MachineBuilderPage() {
                           </label>;
                         })}
                       </div>
-                      <div className="renderer-expand" data-open={renderer === 'auto'} aria-hidden={renderer !== 'auto'}>
+                      <div className="renderer-expand" data-open={rendererActive && renderer === 'auto'} aria-hidden={!rendererActive || renderer !== 'auto'}>
                         <div><div className="renderer-warning renderer-info" role="status" id="renderer-auto-hint">
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="9.25"/><path d="M12 11v5.5M12 7.5v.2"/>
@@ -1348,7 +1369,7 @@ export function MachineBuilderPage() {
                           <span>{t('builder.labels.rendererAutoHint')}</span>
                         </div></div>
                       </div>
-                      <div className="renderer-expand" data-open={usesGL} aria-hidden={!usesGL}>
+                      <div className="renderer-expand" data-open={rendererActive && usesGL} aria-hidden={!rendererActive || !usesGL}>
                         <div><div className="renderer-warning" role="status" id="renderer-opengl-hint">
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                             <path d="M10.3 4a2 2 0 0 1 3.4 0l8.2 14a2 2 0 0 1-1.7 3H3.8a2 2 0 0 1-1.7-3zM12 9v5m0 3v.1"/>

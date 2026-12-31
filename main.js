@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
 const fs = require('fs/promises');
 const path = require('path');
+const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { parse: parseToml, stringify: stringifyToml } = require('smol-toml');
 const { DiskImageService } = require('./runtime/DiskImageService');
@@ -1163,6 +1164,8 @@ const ipcHandlers = {
       version: app.getVersion(),
       platform: process.platform,
       arch: process.arch,
+      logicalProcessors: os.cpus().length,
+      memoryMiB: Math.floor(os.totalmem() / 1048576),
       userDataPath: app.getPath('userData'),
       documentsPath: app.getPath('documents'),
       defaultMachineDirectory
@@ -1310,8 +1313,30 @@ const ipcHandlers = {
       session: decorateExternalVncSession(result.session || null, serviceState) || undefined
     };
   },
-  async getRuntimeEnvironment() {
-    return getRuntimeManager().getRuntimeEnvironment();
+  async getRuntimeEnvironment(_event, probe) {
+    const environment = await getRuntimeManager().getRuntimeEnvironment();
+    if (!['x86_64', 'i386', 'aarch64', 'vmvga'].includes(probe)) return environment;
+    const binary = environment.binaries[probe];
+    const accelerator = { win32: 'whpx', darwin: 'hvf', linux: 'kvm' }[process.platform];
+    if (!binary?.found || !accelerator || (probe === 'vmvga' && !binary.whpx)) return environment;
+    // A compiled-in accelerator may be disabled by the OS. No guest media or running CPUs.
+    const usable = await new Promise(resolve => {
+      const share = require('./runtime/QemuHost').resolveQemuShareDir(binary.path);
+      const model = probe === 'aarch64' ? ['-machine', 'virt', '-cpu', 'host'] : ['-machine', 'q35'];
+      const child = require('node:child_process').execFile(binary.path,
+        [...(share ? ['-L', share] : []), ...model, '-m', '64', '-nodefaults', '-display', 'none', '-S', '-accel', accelerator, '-qmp', 'stdio'],
+        { windowsHide: true, timeout: 3000 }, (error, output) => resolve(!error && output.includes('"return"')));
+      child.stdin?.on('error', () => {});
+      let ready = false;
+      require('node:readline').createInterface({input:child.stdout}).on('line', line => {
+        if (line.includes('"QMP"')) child.stdin.write('{"execute":"qmp_capabilities"}\n');
+        else if (!ready && line.includes('"return"')) {
+          ready = true;
+          child.stdin.end('{"execute":"quit"}\n');
+        }
+      });
+    });
+    return usable ? { ...environment, verifiedAccelerator: accelerator } : environment;
   },
   async buildQemuArgList(_event, machine) {
     return {
@@ -1632,7 +1657,7 @@ const webInvokeHandlers = {
     mountSanakaToolsIso: wrapWebInvoke(ipcHandlers.mountSanakaToolsIso, 'single'),
     mountSanakaToolsLinuxIso: wrapWebInvoke(ipcHandlers.mountSanakaToolsLinuxIso, 'single'),
     getMachineState: async (machineId) => toWebRuntimeState(await ipcHandlers.getMachineState(undefined, machineId)),
-    getWebAudioState: wrapWebInvoke(ipcHandlers.getWebAudioState, 'single'),
+    getWebAudioState: machineId => getRuntimeManager().ensureWebAudio(machineId),
     listRunningMachines: async () => (await ipcHandlers.listRunningMachines()).map(toWebRuntimeState)
   },
   machine: {

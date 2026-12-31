@@ -3,6 +3,8 @@ import { useT } from '../hooks/useT';
 import { usePresence } from '../hooks/usePresence';
 import { useAppStore } from '../store/AppStore';
 import logoUrl from '../../assets/icons/fish.png';
+import catPhoto from '../assets/about-cat.webp';
+import '../styles/about-dialog.css';
 
 interface AboutDialogProps {
   open: boolean;
@@ -18,7 +20,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
 
   return (
     <div
-      className={visible ? 'about-dialog-backdrop about-dialog-backdrop--visible' : 'about-dialog-backdrop'}
+      className={`about-dialog-backdrop about-dialog-backdrop--photo${visible ? ' about-dialog-backdrop--visible' : ''}`}
       role="presentation"
       onClick={onClose}
     >
@@ -49,6 +51,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
           <p className="about-dialog__version">{appMeta?.version ?? version}
             <small className="sanaka-build">（{window.SanakaNative ? developmentBuild.android : developmentBuild.desktop}）</small>
           </p>
+          <img className="about-dialog__photo" src={catPhoto} width="768" height="1024" alt="" draggable={false} />
           <a
             href="https://github.com/steve372a/sanaka"
             className="about-dialog__link"

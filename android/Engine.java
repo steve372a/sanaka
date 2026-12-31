@@ -43,13 +43,17 @@ final class Engine {
     }
 
     static final String X86_64="qemu-system-x86_64";
-    static final String VMVGA="vmvga,3d=on,vgpu=9,vgamem_mb=128";
+    private static final String VMVGA_PREFIX="vmvga,3d=on,vgpu=9,vgamem_mb=";
+    static final String VMVGA=VMVGA_PREFIX+"128";
+    static boolean isVmvgaDevice(String device){
+        return device.startsWith(VMVGA_PREFIX) && device.substring(VMVGA_PREFIX.length()).matches("16|32|64|128|256|512");
+    }
     boolean hasVmvga(){
         return new File(lib,"lib"+X86_64+".so").canExecute()
             && (new File(lib,"libdxvk_d3d9.so").isFile() || new File(lib,"libsanakagl.so").isFile());
     }
     static boolean usesVmvga(List<String> args){
-        for(int i=0;i+1<args.size();i++)if(args.get(i).equals("-device") && VMVGA.equals(args.get(i+1)))return true;
+        for(int i=0;i+1<args.size();i++)if(args.get(i).equals("-device") && isVmvgaDevice(args.get(i+1)))return true;
         return false;
     }
     private String systemBinary(String arch)throws IOException {
@@ -281,7 +285,7 @@ final class Engine {
                     break;
                 case "-cpu":case "-vga":case "-boot":case "-rtc":case "-global":case "-icount":
                     ok=v.matches("[a-zA-Z0-9_.,=+:-]+(?: [a-zA-Z0-9_.,=+:-]+)*");break;
-                case "-device":ok=(v.equals(VMVGA) && arch.matches("x86_64|i386") && hasVmvga()) || v.matches("(intel-hda|hda-duplex|virtio-sound-pci|AC97|sb16|usb-tablet|usb-mouse|usb-kbd|usb-ehci|qemu-xhci|virtio-gpu-pci|virtio-vga|ide-cd|ide-hd|scsi-hd|scsi-cd|virtio-blk-pci|mptsas1068|spapr-vscsi|virtio-scsi-pci|ich9-ahci|pcnet|e1000e?|rtl8139|virtio-net-pci|ne2k_pci|vmxnet3|floppy)(,[a-zA-Z0-9_.,=+:-]+)?");break;
+                case "-device":ok=(isVmvgaDevice(v) && arch.matches("x86_64|i386") && hasVmvga()) || v.matches("(intel-hda|hda-duplex|virtio-sound-pci|AC97|sb16|usb-tablet|usb-mouse|usb-kbd|usb-ehci|qemu-xhci|virtio-gpu-pci|virtio-vga|ide-cd|ide-hd|scsi-hd|scsi-cd|virtio-blk-pci|mptsas1068|spapr-vscsi|virtio-scsi-pci|ich9-ahci|pcnet|e1000e?|rtl8139|virtio-net-pci|ne2k_pci|vmxnet3|floppy)(,[a-zA-Z0-9_.,=+:-]+)?");break;
                 case "-netdev":ok=v.matches("user,id=net0(,hostfwd=(tcp|udp):127\\.0\\.0\\.1:[0-9]+-[0-9.]*:[0-9]+)*");break;
                 case "-drive":
                     if(v.equals("if=pflash,format=raw,readonly=on,file=bios/"+codeFile(arch)) ||

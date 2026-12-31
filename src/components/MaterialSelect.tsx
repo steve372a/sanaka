@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 export type MaterialSelectOption<T extends string> = {
   value: T;
   label: string;
+  icon?: ReactNode;
 };
 
 export function MaterialSelect<T extends string>({
@@ -12,6 +13,7 @@ export function MaterialSelect<T extends string>({
   value,
   options,
   onChange,
+  wizard = false,
   rawValues = false
 }: {
   label: string;
@@ -19,6 +21,7 @@ export function MaterialSelect<T extends string>({
   value: T;
   options: ReadonlyArray<MaterialSelectOption<T>>;
   onChange: (value: T) => void;
+  wizard?: boolean;
   rawValues?: boolean;
 }) {
   const id = useId();
@@ -91,8 +94,8 @@ export function MaterialSelect<T extends string>({
     if (!open) return undefined;
 
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+      const path = event.composedPath();
+      if (!path.includes(rootRef.current!) && !path.includes(menuRef.current!)) {
         closeMenu();
       }
     };
@@ -106,14 +109,28 @@ export function MaterialSelect<T extends string>({
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', updateMenuPosition);
     window.addEventListener('scroll', updateMenuPosition, true);
+    const root = anchorRef.current?.getRootNode();
+    const scroller = anchorRef.current?.closest('main');
+    const onScroll = () => {
+      const rect = anchorRef.current?.getBoundingClientRect();
+      const bounds = scroller?.getBoundingClientRect();
+      if (rect && bounds && (rect.bottom <= bounds.top || rect.top >= bounds.bottom)) closeMenu();
+      else updateMenuPosition();
+    };
+    if (root instanceof ShadowRoot) root.addEventListener('scroll', onScroll, true);
     updateMenuPosition();
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', updateMenuPosition);
       window.removeEventListener('scroll', updateMenuPosition, true);
+      if (root instanceof ShadowRoot) root.removeEventListener('scroll', onScroll, true);
     };
   }, [closing, open, updateMenuPosition]);
+
+  useEffect(() => {
+    if (open) menuRef.current?.children[activeIndex]?.scrollIntoView?.({block:'nearest'});
+  }, [open, activeIndex]);
 
   const moveActive = (direction: 1 | -1) => {
     const nextIndex = (activeIndex + direction + options.length) % options.length;
@@ -121,6 +138,7 @@ export function MaterialSelect<T extends string>({
   };
 
   const choose = (nextValue: T) => {
+    anchorRef.current?.focus({preventScroll:true});
     onChange(nextValue);
     closeMenu();
   };
@@ -130,6 +148,7 @@ export function MaterialSelect<T extends string>({
       ref={menuRef}
       className={[
         'material-select__menu',
+        wizard ? 'wizard-select-menu' : '',
         menuDirection === 'up' ? 'material-select__menu--up' : '',
         closing ? 'material-select__menu--closing' : ''
       ]
@@ -155,13 +174,14 @@ export function MaterialSelect<T extends string>({
           role="option"
           aria-selected={option.value === value}
           tabIndex={-1}
+          style={wizard ? {animationDelay:`${index*18}ms`} : undefined}
           onMouseEnter={() => setActiveIndex(index)}
           onClick={() => choose(option.value)}
         >
           <span className="material-select__check" aria-hidden="true">
             {option.value === value ? '✓' : ''}
           </span>
-          <span>{rawValues ? option.value : option.label}</span>
+          {option.icon}<span>{rawValues ? option.value : option.label}</span>
         </button>
       ))}
     </div>
@@ -204,7 +224,8 @@ export function MaterialSelect<T extends string>({
             }
             choose(options[activeIndex]?.value ?? value);
           }
-          if (event.key === 'Escape') {
+          if (event.key === 'Escape' && open) {
+            event.stopPropagation();
             event.preventDefault();
             closeMenu();
           }
@@ -213,7 +234,7 @@ export function MaterialSelect<T extends string>({
           }
         }}
       >
-        {icon}
+        {selected?.icon ?? icon}
         <span>{rawValues ? selected?.value ?? value : selected?.label ?? value}</span>
         <svg className="material-select__chevron" viewBox="0 0 24 24" aria-hidden="true">
           <path d="m7 10 5 5 5-5" />

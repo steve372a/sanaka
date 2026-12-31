@@ -1,0 +1,60 @@
+.about-dialog-backdrop.about-dialog-backdrop--photo {
+  padding: 16px;
+  padding-top: max(16px, env(safe-area-inset-top));
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+.about-dialog-backdrop--photo .about-dialog {
+  max-height: 100%;
+  min-height: 0;
+  padding: clamp(16px, 4vh, 32px) clamp(16px, 6vw, 36px);
+  overflow: hidden;
+}
+.about-dialog .about-dialog__content {
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  gap: clamp(7px, 1.5vh, 12px);
+}
+.about-dialog__content > * { flex-shrink: 0; }
+.about-dialog .about-dialog__close { z-index: 1; }
+.about-dialog .about-dialog__logo { margin: 0; }
+.about-dialog .about-dialog__description {
+  max-width: 340px;
+  text-wrap: balance;
+}
+.about-dialog .about-dialog__footer { margin-top: 0; }
+.about-dialog .about-dialog__version {
+  font-family: inherit;
+  overflow-wrap: anywhere;
+}
+.about-dialog__photo {
+  display: block;
+  height: auto;
+  width: min(100%, 168px, 25vh);
+  width: min(100%, 168px, 25dvh);
+  border-radius: 12px;
+  margin-block: 4px;
+}
+.about-dialog .about-dialog__link { margin: 0; }
+@media (max-height: 650px) {
+  .about-dialog .about-dialog__logo { width: 48px; height: 48px; }
+  .about-dialog__content .about-dialog__photo { width: min(100%, clamp(84px, calc(60vh - 216px), 158px)); }
+}
+@media (max-height: 490px) {
+  .about-dialog-backdrop--photo .about-dialog { padding-block: 12px; }
+  .about-dialog .about-dialog__content { gap: 4px; }
+  .about-dialog .about-dialog__logo { width: 32px; height: 32px; }
+  .about-dialog .about-dialog__link { padding-block: 6px; }
+  .about-dialog__content .about-dialog__photo {
+    width: min(100%, clamp(54px, calc(75vh - 222px), 110px));
+    margin-block: 2px;
+    border-radius: 9px;
+  }
+}
+@media (max-height: 360px) {
+  .about-dialog-backdrop--photo .about-dialog { padding-block: 8px; }
+  .about-dialog .about-dialog__content { gap: 3px; }
+  .about-dialog__version .sanaka-build { display: inline; }
+}

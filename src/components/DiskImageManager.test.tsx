@@ -44,6 +44,34 @@ describe('DiskImageManager import', () => {
     expect(disks.listLocalImages).toHaveBeenCalledWith('D:/temp/draft');
   });
 
+  it('moves and resizes the same indicator across rows and back',async()=>{
+    const user=userEvent.setup();
+    window.electronAPI={disks:{workspace:vi.fn()}} as unknown as Window['electronAPI'];
+    render(<DiskImageManager isOpen onClose={()=>{}} existingDisks={[]} onDisksChange={()=>{}} defaultInterface="ide"/>);
+    const list=await screen.findByRole('tablist');
+    const tabs=screen.getAllByRole('tab');
+    const geometry=()=>['x','y','width','height'].map(k=>list.style.getPropertyValue(`--tab-${k}`));
+    Object.defineProperties(tabs[4],{offsetLeft:{value:4},offsetTop:{value:96},offsetWidth:{value:310},offsetHeight:{value:44}});
+    Object.defineProperties(tabs[1],{offsetLeft:{value:160},offsetTop:{value:4},offsetWidth:{value:154},offsetHeight:{value:44}});
+    await user.click(tabs[4]);
+    expect(geometry()).toEqual(['4px','96px','310px','44px']);
+    await user.click(tabs[1]);
+    expect(geometry()).toEqual(['160px','4px','154px','44px']);
+  });
+  it('supports arrow and boundary keys across all five tabs',async()=>{
+    const user=userEvent.setup();
+    window.electronAPI={disks:{workspace:vi.fn()}} as unknown as Window['electronAPI'];
+    render(<DiskImageManager isOpen onClose={()=>{}} existingDisks={[]} onDisksChange={()=>{}} defaultInterface="ide"/>);
+    const tabs=await screen.findAllByRole('tab');
+    expect(tabs).toHaveLength(5);
+    tabs[0].focus();
+    await user.keyboard('{ArrowRight}');
+    expect(tabs[1]).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(tabs[4]).toHaveAttribute('aria-selected','true');
+    await user.keyboard('{ArrowRight}');
+    expect(tabs[0]).toHaveFocus();
+  });
   it('keeps a standalone disk detached and displays the true partition proportions',async()=>{
     const user=userEvent.setup(), changed=vi.fn();
     const workspace=vi.fn(async()=>({ok:true,sectors:8192,parts:[{number:1,start:2048,size:4096,format:'',label:''}]}));

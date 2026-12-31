@@ -45,7 +45,7 @@
 
 - 现有小鱼 logo `assets/icons/logo.svg`
 - `Sanaka`
-- 一句很短的产品说明，例如 `Virtual Machine Studio`
+- 作者署名 `sanakaprix`
 - 创建虚拟机
 - 虚拟机列表
 - 设置

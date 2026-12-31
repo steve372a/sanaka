@@ -75,11 +75,13 @@ describe('Android desktop builder integration', () => {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
     expect(screen.getByTestId('qemu-args-toggle')).toBeInTheDocument();
+    expect(screen.queryByRole('slider', {name:'显存'})).toBeNull();
+    expect(screen.getByRole('button', {name:'Vulkan'})).toHaveAttribute('aria-haspopup','dialog');
     expect(screen.queryByRole('button',{name:/使用全部可用核心/})).toBeNull();
     await user.click(screen.getByRole('checkbox', { name: 'UEFI' }));
     expect(screen.getByText('CODE 固件文件')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '添加磁盘' }));
-    await user.click(await screen.findByRole('button', { name: '创建镜像' }));
+    await user.click(await screen.findByRole('tab', { name: '创建镜像' }));
     for (const name of ['System', 'Data']) {
       await user.type(screen.getByPlaceholderText('输入镜像名称'), name);
       await user.click(screen.getAllByRole('button', { name: '创建镜像' }).at(-1)!);
@@ -150,6 +152,9 @@ describe('Android desktop builder integration', () => {
     const vga = command({ ...m, display: { ...m.display, gpu: 'std' } });
     expect(vga.binaryPath).toBe(result.binaryPath);
     expect(vga.args.join(' ')).not.toContain('vmvga');
+    m.display.vram_mb = 256;
+    expect(command(m).args).toContain('vmvga,3d=on,vgpu=9,vgamem_mb=256');
+    expect(command({ ...m, display: { ...m.display, gpu: 'std' } }).args.join(' ')).not.toContain('vgamem_mb');
     expect(result.args).toEqual(expect.arrayContaining(['pc-q35-9.2,vmport=on', 'max', 'vmvga,3d=on,vgpu=9,vgamem_mb=128',
       'mptsas1068,id=scsi0', 'scsi-hd,drive=drive0,bus=scsi0.0', 'unix:screen.sock',
       'wav,id=audio0,path=audio.pipe,out.frequency=48000,timer-period=5000']));

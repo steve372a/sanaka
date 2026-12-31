@@ -227,6 +227,46 @@ describe('MachineBuilderPage', () => {
     expect(await screen.findByRole('button', { name: '局域网' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('asks before changing the GPU and applies the requested renderer with its own memory setting', async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const original = { showModal: prototype.showModal, close: prototype.close };
+    Object.assign(prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true; },
+      close(this: HTMLDialogElement) { this.open = false; }
+    });
+    onTestFinished(() => { Object.assign(prototype, original); });
+    vi.mocked(window.electronAPI.runtime.getRuntimeEnvironment).mockResolvedValue({
+      ...runtimeEnvironment, platform: 'win32', arch: 'x64', accelerators: ['mttcg','tcg'],
+      binaries: { ...runtimeEnvironment.binaries, vmvga: { ...runtimeEnvironment.binaries.x86_64, name: 'vmvga' } }
+    });
+    const user = userEvent.setup();
+    render(<AppStoreProvider><MemoryRouter initialEntries={['/machines/new?template=win7']}>
+      <MachineBuilderPage />
+    </MemoryRouter></AppStoreProvider>);
+    expect(screen.queryByRole('slider', {name:'显存'})).toBeNull();
+    const gl = await screen.findByRole('button', {name:'OpenGL'});
+    await user.click(gl);
+    const dialog = await screen.findByRole('dialog', {name:'3D 渲染器'});
+    await user.click(dialog.querySelector('.button--secondary')!);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.queryByRole('slider', {name:'显存'})).toBeNull();
+    await user.click(gl);
+    await user.click(await screen.findByRole('button', {name:'切换显卡'}));
+    expect(screen.getByRole('radio',{name:'OpenGL'})).toBeChecked();
+    const slider = await screen.findByRole('slider', {name:'显存'});
+    expect(slider).toHaveAttribute('aria-valuetext','128 MB');
+    fireEvent.change(slider,{target:{value:'4'}});
+    expect(slider).toHaveAttribute('aria-valuetext','256 MB');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(screen.getByLabelText('显卡'));
+    await user.click(screen.getByRole('option', { name: /Standard VGA/ }));
+    expect(screen.queryByRole('slider', {name:'显存'})).toBeNull();
+    await user.click(screen.getByRole('button',{name:'自动'}));
+    await user.click(await screen.findByRole('button',{name:'切换显卡'}));
+    expect(screen.getByRole('radio',{name:'自动'})).toBeChecked();
+    expect(screen.getByRole('slider',{name:'显存'})).toHaveAttribute('aria-valuetext','256 MB');
+  });
+
   it.each([true, false])('offers Aero and respects renderer WHPX support (%s) on Windows 7', async (whpx) => {
     expect(defaultDiskInterfaceForMachine(createMachineFromTemplate('win7'))).toBe('sata');
     vi.mocked(window.electronAPI.runtime.getRuntimeEnvironment).mockResolvedValue({
@@ -603,7 +643,7 @@ describe('MachineBuilderPage', () => {
 
     await user.click(screen.getByRole('option', { name: 'tcg' }));
     await user.click(screen.getByRole('button', { name: '添加磁盘' }));
-    await user.click(screen.getByRole('button', { name: '创建镜像' }));
+    await user.click(screen.getByRole('tab', { name: '创建镜像' }));
 
     expect(screen.getByText('qcow2')).toBeInTheDocument();
     expect(screen.queryByText('QCOW2 (QEMU)')).not.toBeInTheDocument();

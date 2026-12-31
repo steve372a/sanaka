@@ -1,5 +1,7 @@
 const UPDATE_CHANNELS = ['release', 'beta'];
 function detectUpdateChannel(version) {
+  // 0.9.1-beta retains its version suffix but ships on the release channel.
+  if (version === '0.9.1-beta') return 'release';
   return typeof version === 'string' && /beta/i.test(version) ? 'beta' : 'release';
 }
 
