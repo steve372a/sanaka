@@ -1,8 +1,9 @@
-"""Build the standalone ARM64 debug APK with Android SDK tools and a local debug key."""
+"""Build a debug APK, or use --release with an external Sanaka signing key."""
 from pathlib import Path
 import copy, hashlib, io, json, os, shutil, subprocess, sys, tarfile, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
+from apk_signing import debug_key, release_key, sign_release
 
 src = Path(__file__).resolve().parent
 repo = src.parent
@@ -92,6 +93,10 @@ def prepare_runtime():
     (out / 'runtime.sha').write_text(stamp)
 
 def build():
+    production = '--release' in sys.argv or '--release-090' in sys.argv
+    if production and emulator:
+        raise ValueError('Release builds require ARM64')
+    key = release_key(build_dir) if production else debug_key(emulator)
     if not (repo / 'iso/sanaka-tools.iso').is_file():
         subprocess.run(['node', 'build/release-assets.js', '--iso'], cwd=repo, check=True)
     arm = build_dir / 'android3d'
@@ -111,8 +116,6 @@ def build():
                 raise ValueError('Wrong 0.9.0 native library: ' + file.name)
             return candidate
         cores, extra = list(map(pinned, cores)), list(map(pinned, extra))
-        if not (out / 'debug.keystore').exists():
-            raise ValueError('Cannot create a new signing identity for an upgrade')
     if not emulator and os.environ.get('SANAKA_EXPERIMENTAL_D3D11') == '1':
         extra.append(arm / 'dx/libdxvk_d3d11.so')
     for d in (out / 'res/drawable-xxxhdpi', assets / 'bios', native, cache):
@@ -231,18 +234,17 @@ def build():
             apk.write(arm.parent / 'aero-build/vmvga/license.md', 'assets/licenses/VMVGA.md')
             apk.writestr('assets/licenses/VMVGA-MIT.txt', (arm / 'qemu/hw/display/vmware_vga_dxvk.c').read_text('utf8').split('*/')[0] + '*/')
     run(tools / 'zipalign', '-f', '-P', '16', '4', 'unsigned.apk', 'aligned.apk')
-    key = out / 'debug.keystore'
-    if not key.exists():
-        run(java / 'keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',
-            '-alias', 'sanaka', '-dname', 'CN=Sanaka Local Debug', '-keyalg', 'RSA', '-validity', '10000')
     signer = [java / 'java', '-jar', tools / 'lib/apksigner.jar']
     apk = out / ('Sanaka-emulator.apk' if emulator else 'Sanaka-arm64.apk')
-    run(*signer, 'sign', '--ks', key, '--ks-pass', 'pass:android', '--out', apk, 'aligned.apk')
-    run(*signer, 'verify', '--verbose', apk)
-    if '--release-090' in sys.argv:
-        cert = subprocess.check_output([*signer, 'verify', '--print-certs', apk], text=True)
-        if 'SHA-256 digest: 16fde06b84c90adc1768a597bc88c42efe6b2f5138036e04bf29aed2804721ba' not in cert:
-            raise ValueError('Unexpected Android signing identity')
+    if production:
+        sign_release(signer, key, out / 'aligned.apk', apk, legacy='--release-090' in sys.argv)
+    else:
+        if not key.exists():
+            key.parent.mkdir(parents=True, exist_ok=True)
+            run(java / 'keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',
+                '-alias', 'sanaka', '-dname', 'CN=Sanaka Local Debug', '-keyalg', 'RSA', '-validity', '10000')
+        run(*signer, 'sign', '--ks', key, '--ks-pass', 'pass:android', '--out', apk, 'aligned.apk')
+        run(*signer, 'verify', '--verbose', apk)
     run(tools / 'zipalign', '-c', '-P', '16', '4', apk)
     with zipfile.ZipFile(apk) as package:
         page = package.read('assets/web/android.html')

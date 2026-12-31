@@ -8,6 +8,9 @@ release/
 /sanaka-tools/dist/setup.exe
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.dpapi
 *.apk
 *.idsig
 *.part

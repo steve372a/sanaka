@@ -279,7 +279,8 @@ def package(mode):
                 data = engines[name].read_bytes() if name in engines else original.read(name)
                 dest.writestr(info, data, compresslevel=2)
         subprocess.run([sdk / 'zipalign.exe', '-P', '16', '4', unsigned, aligned], check=True)
-        subprocess.run([*signer, 'sign', '--ks', base.parent / 'debug.keystore', '--ks-pass',
+        debug = Path.home() / '.android' / 'sanaka' / 'debug.keystore'
+        subprocess.run([*signer, 'sign', '--ks', debug, '--ks-pass',
                         'pass:android', '--out', signed, aligned], check=True)
         if certificate(signed) != certificate(base):
             raise ValueError('APK signing certificate changed')
