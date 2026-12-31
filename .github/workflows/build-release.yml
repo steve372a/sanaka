@@ -3,6 +3,10 @@ name: Build and Release
 on:
   workflow_dispatch:
     inputs:
+      retry_linux_091:
+        description: Rebuild both Linux packages for the 0.9.1-beta draft from its pinned tag
+        type: boolean
+        default: false
       retry_mac_for:
         description: Optional tag build run ID whose macOS runner was unavailable
         type: string
@@ -31,7 +35,7 @@ env:
 
 jobs:
   build-windows-x64:
-    if: ${{ !inputs.retry_mac_for }}
+    if: ${{ !inputs.retry_mac_for && !inputs.retry_linux_091 }}
     name: Windows x64
     runs-on: windows-latest
     env:
@@ -158,7 +162,7 @@ jobs:
           if-no-files-found: error
 
   build-macos-aarch64:
-    if: ${{ !inputs.retry_windows_beta }}
+    if: ${{ !inputs.retry_windows_beta && !inputs.retry_linux_091 }}
     name: macOS aarch64
     runs-on: ${{ inputs.retry_mac_for && 'macos-26' || 'macos-15' }}
     env:
@@ -254,6 +258,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.retry_linux_091 && 'refs/tags/v0.9.1-beta' || github.sha }}
+
+      - name: Verify retry source and use upstream packaging tools
+        if: inputs.retry_linux_091
+        run: |
+          test "$(git rev-parse HEAD)" = '0d2deb601fd0bf2ecc853c89615024f413082268'
+          sed -i '/^electron_builder_binaries_mirror=/d; /^electron_mirror=/d; /^registry=/d' .npmrc
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -305,9 +317,17 @@ jobs:
           path: release/*.deb
           if-no-files-found: error
 
+      - name: Stage verified DEB on the matching draft
+        if: inputs.retry_linux_091 && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          gh api 'repos/{owner}/{repo}/releases/504951686' | jq -e '.draft and .tag_name == "v0.9.1-beta" and .target_commitish == "0d2deb601fd0bf2ecc853c89615024f413082268"'
+          sha256sum release/*.deb
+          gh release upload v0.9.1-beta release/*.deb
+
   publish-release:
     # This release is staged manually from the verified desktop artifacts.
-    if: github.ref != 'refs/tags/v0.9.1-beta'
+    if: github.ref != 'refs/tags/v0.9.1-beta' && !inputs.retry_linux_091
     name: Verify five installers and prepare release
     needs:
       - build-windows-x64
